@@ -1,0 +1,28 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+
+# Node / Vite
+/node_modules/
+/dist/
+/dist-ssr/
+*.local
+
+# Tauri generated mobile/schema outputs
+/src-tauri/gen/
+/crates/tauri-plugin-echo-proxy/.tauri/
+/crates/tauri-plugin-echo-proxy/android/.tauri/
+/crates/tauri-plugin-echo-proxy/ios/.tauri/
+/crates/tauri-plugin-echo-proxy/ios/.build/
+/crates/tauri-plugin-echo-proxy/ios/.swiftpm/
+/crates/tauri-plugin-echo-proxy/android/build/
+/crates/tauri-plugin-echo-proxy/android/.gradle/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.log

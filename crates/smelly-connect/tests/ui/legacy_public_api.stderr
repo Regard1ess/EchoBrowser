@@ -1,0 +1,13 @@
+error[E0603]: function `run_control_plane` is private
+ --> tests/ui/legacy_public_api.rs:1:36
+  |
+1 | use smelly_connect::auth::control::run_control_plane;
+  |                                    ^^^^^^^^^^^^^^^^^ private function
+  |
+note: the function `run_control_plane` is defined here
+ --> src/auth/control.rs
+  |
+  | / pub(crate) async fn run_control_plane(
+  | |     config: &EasyConnectConfig,
+  | | ) -> Result<ControlPlaneState, Error> {
+  | |_____________________________________^

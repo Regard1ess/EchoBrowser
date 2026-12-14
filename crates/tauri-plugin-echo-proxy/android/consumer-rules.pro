@@ -1,0 +1,1 @@
+-keep class cn.edu.sit.echobrowser.proxy.** { *; }

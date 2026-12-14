@@ -1,0 +1,30 @@
+pub mod auth;
+pub mod config;
+pub mod domain;
+pub mod error;
+pub mod integration;
+pub mod kernel;
+pub mod packet;
+pub mod protocol;
+pub mod proxy;
+pub mod resolver;
+pub mod resource;
+mod runtime;
+pub mod session;
+pub mod target;
+pub mod transport;
+
+pub use auth::captcha::CaptchaHandler;
+pub use config::EasyConnectConfig;
+pub use domain::connect_target::ConnectTarget;
+pub use domain::route_protocol::RouteProtocol;
+pub use error::{CaptchaError, Error};
+pub use proxy::http::ProxyHandle;
+pub use runtime::control_plane::run_control_plane;
+pub use runtime::tasks::keepalive::KeepaliveHandle;
+pub use session::EasyConnectSession as Session;
+pub use session::LocalRouteOverrides;
+pub use smelly_tls::ServerCertPolicy;
+pub use target::TargetAddr;
+
+pub use packet::{PacketSender, PacketSession, PacketSessionError};

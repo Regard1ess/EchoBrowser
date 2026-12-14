@@ -1,0 +1,24 @@
+[package]
+name = "echo-browser"
+version = "0.1.0"
+description = "EchoBrowser — Cross-platform campus intranet browser powered by smelly-connect (vpn1.sit.edu.cn)"
+authors = ["EchoBrowser Team"]
+edition = "2024"
+
+[lib]
+name = "echo_browser_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+echo-core = { path = "../crates/echo-core" }
+tauri-plugin-echo-proxy = { path = "../crates/tauri-plugin-echo-proxy" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["unstable", "macos-proxy"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"

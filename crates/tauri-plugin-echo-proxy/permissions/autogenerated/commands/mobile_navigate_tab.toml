@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-mobile-navigate-tab"
+description = "Enables the mobile_navigate_tab command without any pre-configured scope."
+commands.allow = ["mobile_navigate_tab"]
+
+[[permission]]
+identifier = "deny-mobile-navigate-tab"
+description = "Denies the mobile_navigate_tab command without any pre-configured scope."
+commands.deny = ["mobile_navigate_tab"]

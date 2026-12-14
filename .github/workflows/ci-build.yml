@@ -1,0 +1,259 @@
+name: EchoBrowser Cross-Platform Build & Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify-core:
+    name: "Core Tests & iOS WebKit Proxy Compliance"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Policy Gate — Forbid Apple NetworkExtension in source & configs
+        run: |
+          if grep -RIn "NetworkExtension\|com\.apple\.developer\.networking\.networkextension" src/ src-tauri/ crates/; then
+            echo "ERROR: Forbidden NetworkExtension reference detected!"
+            exit 1
+          fi
+          echo "PASS: Pure WebKit WKWebsiteDataStore.proxyConfigurations architecture verified."
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Frontend unit tests & production bundle
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Rust core & smelly-connect unit tests
+        run: |
+          cargo test -p echo-core -p smelly-connect
+
+  build-macos:
+    name: "Phase 1 — Build macOS (.dmg / .app)"
+    needs: verify-core
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Rust universal macOS targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build EchoBrowser for macOS Universal
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+        run: npx tauri build --target universal-apple-darwin
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: EchoBrowser-macOS-universal
+          path: |
+            target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            target/universal-apple-darwin/release/bundle/macos/*.app
+            src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app
+
+  build-windows:
+    name: "Phase 1 — Build Windows (.msi / .exe)"
+    needs: verify-core
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Rust Windows MSVC
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build EchoBrowser for Windows x64
+        run: npx tauri build --target x86_64-pc-windows-msvc
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: EchoBrowser-Windows-x64
+          path: |
+            target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
+            target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+
+  build-ios:
+    name: "Phase 2 — Build iOS 17+ (WebKit ProxyConfiguration)"
+    needs: verify-core
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Rust iOS targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install XcodeGen if needed
+        run: which xcodegen || brew install xcodegen
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Initialize Tauri iOS project & audit entitlements
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+          IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        run: |
+          npx tauri ios init --ci --skip-targets-install
+          if grep -RIn "com\.apple\.developer\.networking\.networkextension\|NetworkExtension" src-tauri/gen/apple/; then
+            echo "ERROR: iOS project unexpectedly includes NetworkExtension entitlement!"
+            exit 1
+          fi
+
+      - name: Build EchoBrowser iOS 17+ arm64 Unsigned App Bundle
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+          IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        run: |
+          {
+            echo "export PATH=\"$HOME/.cargo/bin:$(dirname "$(which node)"):$PATH\""
+            echo "export MACOSX_DEPLOYMENT_TARGET=14.0"
+            echo "export IPHONEOS_DEPLOYMENT_TARGET=17.0"
+          } >> ~/.zshenv
+          npm run build
+          XCODEPROJ=$(ls -d src-tauri/gen/apple/*.xcodeproj | head -n 1)
+          SCHEME=$(xcodebuild -list -json -project "$XCODEPROJ" | python3 -c 'import sys,json; s=json.load(sys.stdin)["project"]["schemes"]; ios=[x for x in s if "iOS" in x]; print(ios[0] if ios else s[0])')
+          echo "Building Xcode project $XCODEPROJ with scheme $SCHEME"
+          xcodebuild \
+            -project "$XCODEPROJ" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath src-tauri/gen/apple/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Upload iOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: EchoBrowser-iOS-arm64
+          path: |
+            src-tauri/gen/apple/DerivedData/Build/Products/Release-iphoneos/*.app
+            src-tauri/gen/apple/build/**/*.ipa
+            src-tauri/gen/apple/build/**/*.app
+
+  build-android:
+    name: "Phase 2 — Build Android (.apk / .aab)"
+    needs: verify-core
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 37 & NDK 27
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "ndk;27.2.12479018" "platforms;android-37" || sdkmanager --install "ndk;27.2.12479018" "platforms;android-36"
+          yes | sdkmanager --licenses > /dev/null || true
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Setup Rust Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Initialize & Build EchoBrowser for Android
+        run: |
+          npx tauri android init --ci --skip-targets-install
+          npx tauri android build --ci --apk --aab --target aarch64 --target x86_64
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: EchoBrowser-Android
+          path: |
+            src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+            src-tauri/gen/android/app/build/outputs/bundle/**/*.aab

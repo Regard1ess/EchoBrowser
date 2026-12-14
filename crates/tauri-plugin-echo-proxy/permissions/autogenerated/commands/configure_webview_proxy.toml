@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-configure-webview-proxy"
+description = "Enables the configure_webview_proxy command without any pre-configured scope."
+commands.allow = ["configure_webview_proxy"]
+
+[[permission]]
+identifier = "deny-configure-webview-proxy"
+description = "Denies the configure_webview_proxy command without any pre-configured scope."
+commands.deny = ["configure_webview_proxy"]

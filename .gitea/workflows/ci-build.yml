@@ -1,0 +1,167 @@
+name: EchoBrowser Gitea CI Build
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify-core:
+    name: "Core Tests & iOS WebKit Proxy Compliance"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Policy Gate — Forbid Apple NetworkExtension in source & configs
+        run: |
+          if grep -RIn "NetworkExtension\|com\.apple\.developer\.networking\.networkextension" src/ src-tauri/ crates/; then
+            echo "ERROR: Forbidden NetworkExtension reference detected!"
+            exit 1
+          fi
+          echo "PASS: Pure WebKit WKWebsiteDataStore.proxyConfigurations architecture verified."
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Frontend unit tests & production bundle
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Rust core & smelly-connect unit tests
+        run: |
+          cargo test -p echo-core -p smelly-connect
+
+  build-macos:
+    name: "Phase 1 — Build macOS (.dmg / .app)"
+    needs: verify-core
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Rust universal macOS targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Build EchoBrowser for macOS Universal
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+        run: |
+          npm ci
+          npx tauri build --target universal-apple-darwin
+
+  build-windows:
+    name: "Phase 1 — Build Windows (.msi / .exe)"
+    needs: verify-core
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Rust Windows MSVC
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Build EchoBrowser for Windows x64
+        run: |
+          npm ci
+          npx tauri build --target x86_64-pc-windows-msvc
+
+  build-ios:
+    name: "Phase 2 — Build iOS 17+ (WebKit ProxyConfiguration)"
+    needs: verify-core
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Rust iOS targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+
+      - name: Initialize & Build EchoBrowser for iOS 17+
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+          IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        run: |
+          which xcodegen || brew install xcodegen || true
+          {
+            echo "export PATH=\"$HOME/.cargo/bin:$(dirname "$(which node)"):$PATH\""
+            echo "export MACOSX_DEPLOYMENT_TARGET=14.0"
+            echo "export IPHONEOS_DEPLOYMENT_TARGET=17.0"
+          } >> ~/.zshenv
+          npm ci
+          npm run build
+          npx tauri ios init --ci --skip-targets-install
+          if grep -RIn "com\.apple\.developer\.networking\.networkextension\|NetworkExtension" src-tauri/gen/apple/; then
+            echo "ERROR: iOS project unexpectedly includes NetworkExtension entitlement!"
+            exit 1
+          fi
+          XCODEPROJ=$(ls -d src-tauri/gen/apple/*.xcodeproj | head -n 1)
+          SCHEME=$(xcodebuild -list -json -project "$XCODEPROJ" | python3 -c 'import sys,json; s=json.load(sys.stdin)["project"]["schemes"]; ios=[x for x in s if "iOS" in x]; print(ios[0] if ios else s[0])')
+          xcodebuild -project "$XCODEPROJ" -scheme "$SCHEME" -configuration Release -destination "generic/platform=iOS" -derivedDataPath src-tauri/gen/apple/DerivedData CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" build
+
+  build-android:
+    name: "Phase 2 — Build Android (.apk / .aab)"
+    needs: verify-core
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 37 & NDK 27 & Build APK/AAB
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "ndk;27.2.12479018" "platforms;android-37" || sdkmanager --install "ndk;27.2.12479018" "platforms;android-36"
+          yes | sdkmanager --licenses > /dev/null || true
+          export NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          rustup target add aarch64-linux-android x86_64-linux-android
+          npm ci
+          npx tauri android init --ci --skip-targets-install
+          npx tauri android build --ci --apk --aab --target aarch64 --target x86_64

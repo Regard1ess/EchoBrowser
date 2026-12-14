@@ -1,0 +1,24 @@
+{
+  "name": "echo-browser",
+  "private": true,
+  "version": "0.1.0",
+  "description": "EchoBrowser — Cross-platform campus intranet browser with built-in smelly-connect (https://vpn1.sit.edu.cn)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.5.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0",
+    "jsdom": "^26.0.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.8"
+  }
+}

@@ -1,0 +1,13 @@
+"$schema" = "schemas/schema.json"
+
+[default]
+description = "Default permissions for the EchoBrowser WebView proxy and mobile tab controller plugin."
+permissions = [
+  "allow-configure-webview-proxy",
+  "allow-mobile-open-tab",
+  "allow-mobile-switch-tab",
+  "allow-mobile-close-tab",
+  "allow-mobile-navigate-tab",
+  "allow-mobile-tab-action",
+  "allow-mobile-set-viewport",
+]

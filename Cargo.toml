@@ -1,0 +1,14 @@
+[workspace]
+members = [
+    "crates/smelly-tls",
+    "crates/smelly-connect",
+    "crates/echo-core",
+    "crates/tauri-plugin-echo-proxy",
+    "src-tauri",
+]
+resolver = "2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
