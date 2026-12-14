@@ -7,11 +7,7 @@ import type {
   DownloadRecord,
   EchoStatusSnapshot,
   HistoryItem,
-  LogEntry,
-  LogLevelFilter,
-  LogsSnapshotPayload,
   TabsStatePayload,
-  TerminalPane,
   ThemeMode,
   WindowStatePayload,
 } from "./types";
@@ -110,24 +106,8 @@ export class EchoBrowserController {
   private themeMode: ThemeMode = "system";
   private mediaQuery: MediaQueryList | null = null;
 
-  private terminalPane: TerminalPane = "connection";
-  private shouldAnimateTerminalPane = false;
-  private terminalPaneTransition: "zoom-in" | "zoom-out" | null = null;
   private lastAnimatedOverlay: ActiveOverlay = null;
   private lastCreatedTabId: string | null = null;
-
-  private logsSnapshot: LogsSnapshotPayload = {
-    entries: [],
-    log_file_path: "",
-    error_count: 0,
-    warn_count: 0,
-  };
-  private logLevelFilter: LogLevelFilter = "ALL";
-  private logKeyword = "";
-  private logCopyNotice = "";
-  private logScrollTop = 0;
-  private logStickToBottom = true;
-  private logsScrollInitialized = false;
 
   private historyKeyword = "";
   private contextMenu: ContextMenuState | null = null;
@@ -224,10 +204,6 @@ export class EchoBrowserController {
       case "captcha-code-input":
         this.captchaForm.code = input.value;
         break;
-      case "log-keyword-input":
-        this.logKeyword = input.value;
-        this.updateLogConsoleDom({ preserveScroll: false });
-        break;
       case "history-search-input":
         this.historyKeyword = input.value;
         this.updateHistoryListDom();
@@ -301,12 +277,6 @@ export class EchoBrowserController {
     this.bookmarks = boot.bookmarks;
     this.history = boot.history ?? [];
     this.downloads = boot.downloads;
-    this.logsSnapshot.log_file_path = boot.log_file_path || "";
-
-    const initialLogs = await echoApi.getLogs("ALL", 600).catch(() => null);
-    if (initialLogs) {
-      this.logsSnapshot = initialLogs;
-    }
 
     this.syncLoginFormFromStatus(true);
     if (this.status.vpn.phase === "needs_credentials") {
@@ -425,22 +395,6 @@ export class EchoBrowserController {
       this.windowState = ws;
       if (changed) {
         this.updateWindowChromeInPlace();
-      }
-    });
-
-    void echoApi.onLogEntry((entry: LogEntry) => {
-      this.logsSnapshot.entries.push(entry);
-      if (this.logsSnapshot.entries.length > 1000) {
-        this.logsSnapshot.entries.shift();
-      }
-      if (entry.level === "ERROR") {
-        this.logsSnapshot.error_count += 1;
-      } else if (entry.level === "WARN") {
-        this.logsSnapshot.warn_count += 1;
-      }
-      this.updateErrorBadgesInPlace();
-      if (this.activeOverlay === "terminal" && this.terminalPane === "logs") {
-        this.updateLogConsoleDom({ preserveScroll: true });
       }
     });
 
@@ -620,211 +574,6 @@ export class EchoBrowserController {
     }
   }
 
-  private updateErrorBadgesInPlace(): void {
-    const errCount = this.logsSnapshot.error_count;
-    const termBtn = this.root.querySelector<HTMLElement>("#btn-terminal");
-    if (termBtn) {
-      const existing = termBtn.querySelector<HTMLElement>(".badge-dot");
-      if (errCount > 0) {
-        const text = errCount > 99 ? "99" : String(errCount);
-        if (existing) {
-          existing.textContent = text;
-        } else {
-          const span = document.createElement("span");
-          span.className = "badge-dot";
-          span.textContent = text;
-          termBtn.appendChild(span);
-        }
-      } else if (existing) {
-        existing.remove();
-      }
-    }
-
-    const paneBadgeWrap = this.root.querySelector<HTMLElement>(
-      "#terminal-logs-tab-btn"
-    );
-    if (paneBadgeWrap) {
-      const existing = paneBadgeWrap.querySelector<HTMLElement>(".pane-badge");
-      if (errCount > 0) {
-        const text = errCount > 99 ? "99" : String(errCount);
-        if (existing) {
-          existing.textContent = text;
-        } else {
-          const span = document.createElement("span");
-          span.className = "pane-badge";
-          span.textContent = text;
-          paneBadgeWrap.appendChild(span);
-        }
-      } else if (existing) {
-        existing.remove();
-      }
-    }
-  }
-
-  private captureCurrentLogScroll(): {
-    scrollTop: number;
-    wasAtBottom: boolean;
-  } {
-    const box = this.root.querySelector<HTMLElement>("#log-console-box");
-    if (box) {
-      const dist = box.scrollHeight - box.scrollTop - box.clientHeight;
-      const wasAtBottom =
-        box.scrollHeight <= box.clientHeight ? this.logStickToBottom : dist <= 24;
-      this.logScrollTop = box.scrollTop;
-      this.logStickToBottom = wasAtBottom;
-    }
-    return {
-      scrollTop: this.logScrollTop,
-      wasAtBottom: this.logStickToBottom,
-    };
-  }
-
-  private restoreLogScroll(
-    box: HTMLElement,
-    saved: { scrollTop: number; wasAtBottom: boolean },
-    preserveExactOnRefresh = false
-  ): void {
-    if (!this.logsScrollInitialized) {
-      box.scrollTop = box.scrollHeight;
-      this.logScrollTop = box.scrollTop;
-      this.logStickToBottom = true;
-      this.logsScrollInitialized = true;
-      return;
-    }
-
-    if (preserveExactOnRefresh) {
-      if (saved.wasAtBottom && saved.scrollTop > 0) {
-        box.scrollTop = box.scrollHeight;
-      } else {
-        box.scrollTop = saved.scrollTop;
-      }
-    } else if (saved.wasAtBottom) {
-      box.scrollTop = box.scrollHeight;
-    } else {
-      box.scrollTop = saved.scrollTop;
-    }
-    this.logScrollTop = box.scrollTop;
-  }
-
-  private getFilteredLogs(): LogEntry[] {
-    const kw = this.logKeyword.trim().toLowerCase();
-    return this.logsSnapshot.entries.filter((e) => {
-      if (this.logLevelFilter === "ERROR" && e.level !== "ERROR") return false;
-      if (
-        this.logLevelFilter === "WARN" &&
-        e.level !== "WARN" &&
-        e.level !== "ERROR"
-      ) {
-        return false;
-      }
-      if (this.logLevelFilter === "INFO" && e.level !== "INFO") return false;
-      if (this.logLevelFilter === "DEBUG" && e.level !== "DEBUG") return false;
-      if (kw) {
-        const hay =
-          `${e.time_text} ${e.level} ${e.target} ${e.message}`.toLowerCase();
-        return hay.includes(kw);
-      }
-      return true;
-    });
-  }
-
-  private renderLogLinesHtml(visibleLogs: LogEntry[]): string {
-    if (visibleLogs.length === 0) {
-      return `<div style="color:var(--text-muted);padding:12px 4px">当前筛选条件下暂无日志记录</div>`;
-    }
-    return visibleLogs
-      .map(
-        (entry) => `
-          <div class="log-line">
-            <span class="log-ts">${escapeHtml(entry.time_text)}</span>
-            <span class="log-lvl ${escapeHtml(entry.level)}">[${escapeHtml(
-          entry.level
-        )}]</span>
-            <span class="log-target">${escapeHtml(entry.target)}</span>
-            <span class="log-msg">${escapeHtml(entry.message)}</span>
-          </div>
-        `
-      )
-      .join("");
-  }
-
-  private updateLogConsoleDom(opts: {
-    preserveScroll: boolean;
-    preserveExactOnRefresh?: boolean;
-  }): void {
-    const box = this.root.querySelector<HTMLElement>("#log-console-box");
-    if (!box) return;
-
-    const saved = this.captureCurrentLogScroll();
-    box.innerHTML = this.renderLogLinesHtml(this.getFilteredLogs());
-
-    // Update filter pill counts & active state without touching #log-keyword-input
-    const counts: Record<LogLevelFilter, string> = {
-      ALL: `全部 (${this.logsSnapshot.entries.length})`,
-      ERROR: `错误 (${this.logsSnapshot.error_count})`,
-      WARN: `警告+ (${
-        this.logsSnapshot.warn_count + this.logsSnapshot.error_count
-      })`,
-      INFO: "信息",
-      DEBUG: "调试",
-    };
-    this.root
-      .querySelectorAll<HTMLButtonElement>("[data-log-level]")
-      .forEach((btn) => {
-        const lv = btn.dataset.logLevel as LogLevelFilter | undefined;
-        if (lv && counts[lv]) {
-          btn.textContent = counts[lv];
-          btn.classList.toggle("active", this.logLevelFilter === lv);
-        }
-      });
-
-    const noticeEl = this.root.querySelector<HTMLElement>("#log-copy-notice");
-    if (noticeEl) {
-      noticeEl.textContent = this.logCopyNotice;
-    }
-
-    if (opts.preserveScroll) {
-      this.restoreLogScroll(box, saved, Boolean(opts.preserveExactOnRefresh));
-    }
-  }
-
-  private async refreshLogsFromBackend(): Promise<void> {
-    const saved = this.captureCurrentLogScroll();
-    const snap = await echoApi.getLogs("ALL", 800);
-    this.logsSnapshot = snap;
-    this.updateErrorBadgesInPlace();
-
-    const box = this.root.querySelector<HTMLElement>("#log-console-box");
-    if (box) {
-      box.innerHTML = this.renderLogLinesHtml(this.getFilteredLogs());
-      this.updateLogFilterButtonsInPlace();
-      this.restoreLogScroll(box, saved, true);
-    } else {
-      this.safeRenderPreservingFocus();
-    }
-  }
-
-  private updateLogFilterButtonsInPlace(): void {
-    const counts: Record<LogLevelFilter, string> = {
-      ALL: `全部 (${this.logsSnapshot.entries.length})`,
-      ERROR: `错误 (${this.logsSnapshot.error_count})`,
-      WARN: `警告+ (${
-        this.logsSnapshot.warn_count + this.logsSnapshot.error_count
-      })`,
-      INFO: "信息",
-      DEBUG: "调试",
-    };
-    this.root
-      .querySelectorAll<HTMLButtonElement>("[data-log-level]")
-      .forEach((btn) => {
-        const lv = btn.dataset.logLevel as LogLevelFilter | undefined;
-        if (lv && counts[lv]) {
-          btn.textContent = counts[lv];
-          btn.classList.toggle("active", this.logLevelFilter === lv);
-        }
-      });
-  }
-
   private getFilteredHistory(): HistoryItem[] {
     const kw = this.historyKeyword.trim().toLowerCase();
     if (!kw) return this.history;
@@ -974,7 +723,6 @@ export class EchoBrowserController {
   }
 
   render(): void {
-    const savedLogScroll = this.captureCurrentLogScroll();
     const tab = this.activeTab();
     const displayUrl =
       this.omniboxDraft !== null
@@ -1128,17 +876,8 @@ export class EchoBrowserController {
 
             <button id="btn-terminal" class="nav-icon-btn ${
               this.activeOverlay === "terminal" ? "active" : ""
-            }" title="内网连接管理与运行日志">
-              ${icons.terminal}
-              ${
-                this.logsSnapshot.error_count > 0
-                  ? `<span class="badge-dot">${
-                      this.logsSnapshot.error_count > 99
-                        ? "99"
-                        : this.logsSnapshot.error_count
-                    }</span>`
-                  : ""
-              }
+            }" title="校园网连接配置">
+              ${icons.shield}
             </button>
 
             <button id="btn-downloads" class="nav-icon-btn desktop-only ${
@@ -1220,15 +959,8 @@ export class EchoBrowserController {
     `;
 
     this.lastAnimatedOverlay = this.activeOverlay;
-    this.shouldAnimateTerminalPane = false;
-    this.terminalPaneTransition = null;
 
     this.bindEvents();
-
-    const logBox = this.root.querySelector<HTMLElement>("#log-console-box");
-    if (logBox) {
-      this.restoreLogScroll(logBox, savedLogScroll, false);
-    }
 
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
@@ -1477,177 +1209,44 @@ export class EchoBrowserController {
 
     if (this.activeOverlay === "terminal") {
       const vpn = this.status.vpn;
-      const visibleLogs = this.getFilteredLogs();
-      const levels: Array<{ id: LogLevelFilter; label: string }> = [
-        { id: "ALL", label: `全部 (${this.logsSnapshot.entries.length})` },
-        { id: "ERROR", label: `错误 (${this.logsSnapshot.error_count})` },
-        {
-          id: "WARN",
-          label: `警告+ (${
-            this.logsSnapshot.warn_count + this.logsSnapshot.error_count
-          })`,
-        },
-        { id: "INFO", label: "信息" },
-        { id: "DEBUG", label: "调试" },
-      ];
-      const paneAnimClass = this.shouldAnimateTerminalPane
-        ? "animate-pane"
-        : "";
-      const cardZoomClass =
-        this.terminalPaneTransition === "zoom-in"
-          ? "pane-zoom-in"
-          : this.terminalPaneTransition === "zoom-out"
-            ? "pane-zoom-out"
-            : "";
 
       return `
         <div class="modal-backdrop ${backdropAnimClass}" id="terminal-modal" data-close-backdrop="true">
-          <div class="modal-card ${
-            this.terminalPane === "logs" ? "wide" : ""
-          } ${cardZoomClass}">
+          <div class="modal-card">
             <div class="modal-header-row">
-              <h2 class="modal-title">内网连接与诊断终端</h2>
+              <h2 class="modal-title">校园网连接配置</h2>
               <button type="button" id="btn-close-overlay" class="nav-icon-btn" title="关闭">${
                 icons.close
               }</button>
             </div>
 
-            <div class="pane-tabs" data-active-pane="${
-              this.terminalPane
-            }" role="tablist">
-              <div class="pane-tabs-indicator" aria-hidden="true"></div>
-              <button
-                type="button"
-                id="terminal-conn-tab-btn"
-                class="pane-tab-btn ${
-                  this.terminalPane === "connection" ? "active" : ""
-                }"
-                data-terminal-pane="connection"
-                role="tab"
-              >
-                ${icons.shield}
-                <span>内网连接</span>
-              </button>
-              <button
-                type="button"
-                id="terminal-logs-tab-btn"
-                class="pane-tab-btn ${
-                  this.terminalPane === "logs" ? "active" : ""
-                }"
-                data-terminal-pane="logs"
-                role="tab"
-              >
-                ${icons.terminal}
-                <span>运行日志</span>
-                ${
-                  this.logsSnapshot.error_count > 0
-                    ? `<span class="pane-badge">${
-                        this.logsSnapshot.error_count > 99
-                          ? "99"
-                          : this.logsSnapshot.error_count
-                      }</span>`
-                    : ""
-                }
-              </button>
+            <div class="drawer-list">
+              <div class="drawer-row">
+                <span>当前连接状态</span>
+                <strong id="terminal-tunnel-status">${escapeHtml(
+                  this.getVpnPillSummary()
+                )}</strong>
+              </div>
+
+              <div class="drawer-row">
+                <span>流量统计</span>
+                <span id="terminal-traffic-summary">${escapeHtml(
+                  this.formatTrafficSummaryText()
+                )}</span>
+              </div>
             </div>
 
-            ${
-              this.terminalPane === "connection"
-                ? `
-              <div class="terminal-pane-body ${paneAnimClass}" id="terminal-pane-connection">
-                <div class="drawer-list">
-                  <div class="drawer-row">
-                    <span>当前连接状态</span>
-                    <strong id="terminal-tunnel-status">${escapeHtml(
-                      this.getVpnPillSummary()
-                    )}</strong>
-                  </div>
-
-                  <div class="drawer-row">
-                    <span>流量统计</span>
-                    <span id="terminal-traffic-summary">${escapeHtml(
-                      this.formatTrafficSummaryText()
-                    )}</span>
-                  </div>
-                </div>
-
-                <div class="modal-actions">
-                  <button type="button" id="btn-open-login-panel" class="secondary-btn">账号密码设置</button>
-                  ${
-                    vpn.phase === "connected" ||
-                    vpn.phase === "connecting" ||
-                    vpn.phase === "reconnecting"
-                      ? `<button type="button" id="btn-logout-vpn" class="secondary-btn" style="color:var(--status-red)">断开连接</button>`
-                      : ""
-                  }
-                  <button type="button" id="btn-clear-creds" class="secondary-btn">清除已存密码</button>
-                </div>
-              </div>
-            `
-                : `
-              <div class="terminal-pane-body ${paneAnimClass}" id="terminal-pane-logs">
-                ${
-                  this.logsSnapshot.log_file_path
-                    ? `<div class="log-path-bar selectable-text" title="本地持久化日志文件路径">日志文件：${escapeHtml(
-                        this.logsSnapshot.log_file_path
-                      )}</div>`
-                    : ""
-                }
-
-                <div class="logs-toolbar">
-                  <div class="log-filter-pills">
-                    ${levels
-                      .map(
-                        (lv) => `
-                      <button type="button" class="log-filter-btn ${
-                        this.logLevelFilter === lv.id ? "active" : ""
-                      }" data-log-level="${lv.id}">${escapeHtml(
-                          lv.label
-                        )}</button>
-                    `
-                      )
-                      .join("")}
-                  </div>
-                  <input
-                    id="log-keyword-input"
-                    class="log-search-input"
-                    type="text"
-                    autocomplete="off"
-                    placeholder="搜索日志关键字…"
-                    value="${escapeHtml(this.logKeyword)}"
-                  />
-                </div>
-
-                <div id="log-console-box" class="log-console-box selectable-text">
-                  ${this.renderLogLinesHtml(visibleLogs)}
-                </div>
-
-                <div class="modal-footer-split">
-                  <span id="log-copy-notice" style="font-size:12px;color:var(--status-green)">${escapeHtml(
-                    this.logCopyNotice
-                  )}</span>
-                  <div style="display:flex;flex-wrap:wrap;gap:8px">
-                    <button type="button" id="btn-logs-refresh" class="secondary-btn">
-                      ${icons.reload}
-                      <span>刷新</span>
-                    </button>
-                    <button type="button" id="btn-logs-clear" class="secondary-btn">
-                      ${icons.trash}
-                      <span>清空</span>
-                    </button>
-                    <button type="button" id="btn-logs-export" class="secondary-btn">
-                      ${icons.download}
-                      <span>导出 .log</span>
-                    </button>
-                    <button type="button" id="btn-logs-copy" class="primary-btn">
-                      ${icons.copy}
-                      <span>复制诊断报告</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            `
-            }
+            <div class="modal-actions">
+              <button type="button" id="btn-open-login-panel" class="secondary-btn">账号密码设置</button>
+              ${
+                vpn.phase === "connected" ||
+                vpn.phase === "connecting" ||
+                vpn.phase === "reconnecting"
+                  ? `<button type="button" id="btn-logout-vpn" class="secondary-btn" style="color:var(--status-red)">断开连接</button>`
+                  : ""
+              }
+              <button type="button" id="btn-clear-creds" class="secondary-btn">清除已存密码</button>
+            </div>
           </div>
         </div>
       `;
@@ -2300,7 +1899,7 @@ export class EchoBrowserController {
       });
     });
 
-    // VPN pill -> login or terminal connection pane
+    // VPN pill -> login or campus connection settings modal
     bindNav("#btn-vpn-pill", () => {
       if (
         this.status.vpn.phase === "needs_credentials" ||
@@ -2308,55 +1907,20 @@ export class EchoBrowserController {
       ) {
         this.openOverlay("login");
       } else {
-        this.terminalPane = "connection";
         this.openOverlay("terminal");
       }
       this.render();
     });
 
-    // Terminal toolbar icon -> consolidated VPN connection + diagnostic logs panel
-    const openTerminalOverlay = (pane?: TerminalPane) => {
-      if (pane) {
-        this.terminalPane = pane;
-      }
-      if (this.activeOverlay === "terminal" && !pane) {
+    // Toolbar connection icon -> campus network connection settings modal
+    bindNav("#btn-terminal", () => {
+      if (this.activeOverlay === "terminal") {
         this.openOverlay(null);
-        this.render();
-        return;
+      } else {
+        this.openOverlay("terminal");
       }
-      this.logCopyNotice = "";
-      this.openOverlay("terminal");
       this.render();
-      if (this.terminalPane === "logs") {
-        void this.refreshLogsFromBackend();
-      }
-    };
-
-    bindNav("#btn-terminal", () => openTerminalOverlay());
-
-    // Terminal Hub inner pane switching (Connection <-> Diagnostic Logs)
-    this.root
-      .querySelectorAll<HTMLElement>("[data-terminal-pane]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const pane = btn.dataset.terminalPane as TerminalPane | undefined;
-          if (!pane || pane === this.terminalPane) return;
-          const prevPane = this.terminalPane;
-          this.terminalPane = pane;
-          this.shouldAnimateTerminalPane = true;
-          this.terminalPaneTransition =
-            prevPane === "connection" && pane === "logs"
-              ? "zoom-in"
-              : prevPane === "logs" && pane === "connection"
-                ? "zoom-out"
-                : null;
-          this.logCopyNotice = "";
-          this.render();
-          if (pane === "logs") {
-            void this.refreshLogsFromBackend();
-          }
-        });
-      });
+    });
 
     // Three-dots menu button -> Appearance theme + Browsing History
     bindNav("#btn-more", () => {
@@ -2414,90 +1978,6 @@ export class EchoBrowserController {
     bindNav("#btn-close-overlay", () => {
       this.openOverlay(null);
       this.render();
-    });
-
-    // Diagnostic Logs console bindings (scroll-preserving & IME-safe!)
-    const logConsoleBox =
-      this.root.querySelector<HTMLElement>("#log-console-box");
-    logConsoleBox?.addEventListener("scroll", () => {
-      const dist =
-        logConsoleBox.scrollHeight -
-        logConsoleBox.scrollTop -
-        logConsoleBox.clientHeight;
-      this.logScrollTop = logConsoleBox.scrollTop;
-      this.logStickToBottom = dist <= 24;
-    });
-
-    this.root
-      .querySelectorAll<HTMLElement>("[data-log-level]")
-      .forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const lv = btn.dataset.logLevel as LogLevelFilter | undefined;
-          if (lv && lv !== this.logLevelFilter) {
-            this.logLevelFilter = lv;
-            this.updateLogConsoleDom({ preserveScroll: false });
-          }
-        });
-      });
-
-    const logKwInput =
-      this.root.querySelector<HTMLInputElement>("#log-keyword-input");
-    logKwInput?.addEventListener("input", (ev) => {
-      if ((ev as InputEvent).isComposing || this.isImeComposing) return;
-      this.logKeyword = logKwInput.value;
-      this.updateLogConsoleDom({ preserveScroll: false });
-    });
-
-    bindNav("#btn-logs-refresh", () => {
-      void this.refreshLogsFromBackend();
-    });
-
-    bindNav("#btn-logs-clear", () => {
-      void echoApi.clearLogs().then((snap) => {
-        this.logsSnapshot = snap;
-        this.logCopyNotice = "日志已清空";
-        this.logScrollTop = 0;
-        this.logStickToBottom = true;
-        this.updateErrorBadgesInPlace();
-        this.updateLogConsoleDom({ preserveScroll: true });
-      });
-    });
-
-    bindNav("#btn-logs-copy", () => {
-      void echoApi.exportDiagnosticReport().then(async (report) => {
-        try {
-          await navigator.clipboard.writeText(report);
-          this.logCopyNotice = "已复制完整诊断报告到剪贴板";
-        } catch {
-          this.logCopyNotice =
-            "剪贴板不可用，请直接选中日志复制或导出 .log 文件";
-        }
-        const noticeEl =
-          this.root.querySelector<HTMLElement>("#log-copy-notice");
-        if (noticeEl) {
-          noticeEl.textContent = this.logCopyNotice;
-        }
-      });
-    });
-
-    bindNav("#btn-logs-export", () => {
-      void echoApi.exportDiagnosticReport().then((report) => {
-        const blob = new Blob([report], { type: "text/plain;charset=utf-8" });
-        const objUrl = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = objUrl;
-        a.download = `echobrowser-diagnostics-${Date.now()}.log`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
-        this.logCopyNotice = "已触发诊断日志文件下载";
-        const noticeEl =
-          this.root.querySelector<HTMLElement>("#log-copy-notice");
-        if (noticeEl) {
-          noticeEl.textContent = this.logCopyNotice;
-        }
-      });
     });
 
     // Login Modal bindings (IME-safe)

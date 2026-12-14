@@ -5,7 +5,7 @@ import {
   isLikelySitCampusUrl,
   normalizeOmniboxCjkPeriod,
 } from "./app";
-import { echoApi, resetMockStateForTests } from "./ipc";
+import { resetMockStateForTests } from "./ipc";
 
 // Matches Pictographic / Emoji Unicode ranges to ensure zero emoji characters remain
 const EMOJI_REGEX = /\p{Extended_Pictographic}/u;
@@ -137,10 +137,13 @@ describe("EchoBrowser Borderless Chrome UI, History, Terminal Hub, IME & Log Scr
       "暂无浏览历史记录"
     );
 
-    // Open Terminal Hub -> verify VPN connection settings & logs tabs without removed rows
+    // Open campus connection config modal -> verify title, status, traffic & no logs/terminal tabs
     root.querySelector<HTMLButtonElement>("#btn-terminal")?.click();
     const termModal = root.querySelector("#terminal-modal");
     expect(termModal).not.toBeNull();
+    expect(termModal?.textContent).toContain("校园网连接配置");
+    expect(termModal?.textContent).not.toContain("内网连接与诊断终端");
+    expect(termModal?.textContent).not.toContain("运行日志");
     expect(termModal?.textContent).not.toContain("https://vpn1.sit.edu.cn");
     expect(termModal?.textContent).toContain("当前连接状态");
     expect(termModal?.textContent).toContain("流量统计");
@@ -151,53 +154,6 @@ describe("EchoBrowser Borderless Chrome UI, History, Terminal Hub, IME & Log Scr
     expect(EMOJI_REGEX.test(termModal?.textContent ?? "")).toBe(false);
   });
 
-  it("preserves diagnostic log console scroll position on refresh instead of resetting to line 1", async () => {
-    document.body.innerHTML = `<div id="app"></div>`;
-    const root = document.getElementById("app")!;
-    const controller = new EchoBrowserController(root);
-    await controller.mount();
-
-    root.querySelector<HTMLButtonElement>("#btn-login-skip")?.click();
-
-    for (let i = 1; i <= 25; i++) {
-      await echoApi.clientLog(
-        "INFO",
-        "echo_core::proxy",
-        `第 ${i} 行内网分流诊断日志 jwxt.sit.edu.cn -> 210.35.66.210`
-      );
-    }
-
-    // Open Terminal Hub and switch to Diagnostic Logs pane
-    root.querySelector<HTMLButtonElement>("#btn-terminal")?.click();
-    root
-      .querySelector<HTMLButtonElement>('[data-terminal-pane="logs"]')
-      ?.click();
-    await new Promise((r) => setTimeout(r, 20));
-
-    const logBox = root.querySelector<HTMLElement>("#log-console-box")!;
-    expect(logBox).not.toBeNull();
-
-    // Simulate scrollable metrics in jsdom and user scrolling up to a specific line (scrollTop = 185)
-    Object.defineProperty(logBox, "scrollHeight", {
-      configurable: true,
-      get: () => 960,
-    });
-    Object.defineProperty(logBox, "clientHeight", {
-      configurable: true,
-      get: () => 320,
-    });
-    logBox.scrollTop = 185;
-    logBox.dispatchEvent(new Event("scroll"));
-
-    // Click Refresh button -> DOM node and exact scrollTop (185) must be preserved!
-    root.querySelector<HTMLButtonElement>("#btn-logs-refresh")?.click();
-    await new Promise((r) => setTimeout(r, 20));
-
-    const logBoxAfter = root.querySelector<HTMLElement>("#log-console-box")!;
-    expect(logBoxAfter).toBe(logBox);
-    expect(logBoxAfter.scrollTop).toBe(185);
-  });
-
   it("guards Chinese IME composition without destroying input DOM nodes or duplicating characters", async () => {
     document.body.innerHTML = `<div id="app"></div>`;
     const root = document.getElementById("app")!;
@@ -205,13 +161,10 @@ describe("EchoBrowser Borderless Chrome UI, History, Terminal Hub, IME & Log Scr
     await controller.mount();
 
     root.querySelector<HTMLButtonElement>("#btn-login-skip")?.click();
-    root.querySelector<HTMLButtonElement>("#btn-terminal")?.click();
-    root
-      .querySelector<HTMLButtonElement>('[data-terminal-pane="logs"]')
-      ?.click();
+    root.querySelector<HTMLButtonElement>("#btn-more")?.click();
     await new Promise((r) => setTimeout(r, 20));
 
-    const kwInput = root.querySelector<HTMLInputElement>("#log-keyword-input")!;
+    const kwInput = root.querySelector<HTMLInputElement>("#history-search-input")!;
     expect(kwInput).not.toBeNull();
 
     // Simulate Pinyin IME composition sequence: s -> sh -> shang -> 上海
@@ -226,14 +179,14 @@ describe("EchoBrowser Borderless Chrome UI, History, Terminal Hub, IME & Log Scr
     );
 
     // Input node must remain the exact same DOM instance throughout composition
-    expect(root.querySelector("#log-keyword-input")).toBe(kwInput);
+    expect(root.querySelector("#history-search-input")).toBe(kwInput);
 
     kwInput.value = "上海";
     kwInput.dispatchEvent(
       new CompositionEvent("compositionend", { bubbles: true, data: "上海" })
     );
 
-    expect(root.querySelector("#log-keyword-input")).toBe(kwInput);
+    expect(root.querySelector("#history-search-input")).toBe(kwInput);
     expect(kwInput.value).toBe("上海");
   });
 
@@ -373,27 +326,15 @@ describe("EchoBrowser Borderless Chrome UI, History, Terminal Hub, IME & Log Scr
     expect(vpnPill?.textContent).toContain("已连接校园 VPN");
     expect(vpnPill?.textContent).not.toContain("10.251.12.34");
 
-    // Open terminal hub -> connection pane shows only status & traffic (no VPN 服务端), switch logs (zoom-in) -> connection (zoom-out)
+    // Open campus connection config modal -> shows only status & traffic (no VPN 服务端, no logs tab)
     root.querySelector<HTMLButtonElement>("#btn-terminal")?.click();
-    const connPane = root.querySelector("#terminal-pane-connection");
-    expect(connPane?.textContent).toContain("当前连接状态");
-    expect(connPane?.textContent).toContain("流量统计");
-    expect(connPane?.textContent).not.toContain("VPN 服务端");
-    expect(connPane?.textContent).not.toContain("本地回环代理端口");
-
-    root
-      .querySelector<HTMLButtonElement>('[data-terminal-pane="logs"]')
-      ?.click();
-    expect(
-      root.querySelector("#terminal-modal .modal-card")?.classList.contains("pane-zoom-in")
-    ).toBe(true);
-
-    root
-      .querySelector<HTMLButtonElement>('[data-terminal-pane="connection"]')
-      ?.click();
-    expect(
-      root.querySelector("#terminal-modal .modal-card")?.classList.contains("pane-zoom-out")
-    ).toBe(true);
+    const connModal = root.querySelector("#terminal-modal");
+    expect(connModal?.textContent).toContain("校园网连接配置");
+    expect(connModal?.textContent).toContain("当前连接状态");
+    expect(connModal?.textContent).toContain("流量统计");
+    expect(connModal?.textContent).not.toContain("VPN 服务端");
+    expect(connModal?.textContent).not.toContain("运行日志");
+    expect(connModal?.textContent).not.toContain("本地回环代理端口");
 
     // Open "账号密码设置" -> login modal has close button and no VPN 服务端 label
     root.querySelector<HTMLButtonElement>("#btn-open-login-panel")?.click();
