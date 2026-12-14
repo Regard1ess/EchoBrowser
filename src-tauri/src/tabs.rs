@@ -732,7 +732,9 @@ impl BrowserTabsController {
             )
         };
 
-        let should_hide_all_native = overlay_open || active_url == "echo://newtab";
+        let should_hide_all_native = active_url == "echo://newtab";
+        #[cfg(mobile)]
+        let mobile_overlay_open = overlay_open || should_hide_all_native;
 
         #[cfg(desktop)]
         if let Some(window) = app.get_window("main") {
@@ -741,14 +743,6 @@ impl BrowserTabsController {
                 .inner_size()
                 .unwrap_or(tauri::PhysicalSize::new(1280, 840));
             let logical = phys.to_logical::<f64>(scale);
-
-            // Resize Chrome UI webview to full window
-            if let Some(chrome_wv) = app.get_webview("chrome") {
-                let _ = chrome_wv.set_bounds(Rect {
-                    position: Position::Logical(LogicalPosition::new(0.0, 0.0)),
-                    size: Size::Logical(LogicalSize::new(logical.width, logical.height)),
-                });
-            }
 
             let content_h = (logical.height - top_px - bottom_px).max(0.0);
             for id in spawned_ids {
@@ -761,6 +755,58 @@ impl BrowserTabsController {
                         let _ = wv.show();
                     } else {
                         let _ = wv.hide();
+                    }
+                }
+            }
+
+            // Resize Chrome UI webview:
+            // - When an overlay/modal is open or on echo://newtab, expand to full window & bring above tab webviews
+            //   so transparent modal backdrops float directly over the live webpage without hiding it.
+            // - Otherwise, restrict Chrome UI to the top bar (0..top_px) so the webpage receives all input.
+            if let Some(chrome_wv) = app.get_webview("chrome") {
+                let chrome_h = if overlay_open || should_hide_all_native {
+                    logical.height
+                } else {
+                    top_px.max(1.0)
+                };
+                let _ = chrome_wv.set_bounds(Rect {
+                    position: Position::Logical(LogicalPosition::new(0.0, 0.0)),
+                    size: Size::Logical(LogicalSize::new(logical.width, chrome_h)),
+                });
+
+                if overlay_open || should_hide_all_native {
+                    #[cfg(target_os = "macos")]
+                    {
+                        let _ = chrome_wv.reparent(&window);
+                    }
+                    #[cfg(target_os = "windows")]
+                    {
+                        let _ = chrome_wv.with_webview(|wv| {
+                            use windows::Win32::Foundation::HWND;
+                            use windows::Win32::UI::WindowsAndMessaging::{
+                                HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+                                SWP_NOSIZE, SetWindowPos,
+                            };
+                            let mut hwnd = HWND::default();
+                            unsafe {
+                                if wv.controller().ParentWindow(&mut hwnd).is_ok()
+                                    && !hwnd.0.is_null()
+                                {
+                                    let _ = SetWindowPos(
+                                        hwnd,
+                                        Some(HWND_TOP),
+                                        0,
+                                        0,
+                                        0,
+                                        0,
+                                        SWP_ASYNCWINDOWPOS
+                                            | SWP_NOACTIVATE
+                                            | SWP_NOMOVE
+                                            | SWP_NOSIZE,
+                                    );
+                                }
+                            }
+                        });
                     }
                 }
             }
@@ -777,7 +823,7 @@ impl BrowserTabsController {
                     .mobile_set_viewport(MobileViewportRequest {
                         top_px,
                         bottom_px,
-                        overlay_open: should_hide_all_native,
+                        overlay_open: mobile_overlay_open,
                     })
                     .await;
             });

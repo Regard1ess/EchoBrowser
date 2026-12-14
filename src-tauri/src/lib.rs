@@ -503,7 +503,8 @@ pub fn run() {
                 let chrome_builder = tauri::webview::WebviewBuilder::new(
                     "chrome",
                     WebviewUrl::App("index.html".into()),
-                );
+                )
+                .transparent(true);
                 window.add_child(
                     chrome_builder,
                     tauri::LogicalPosition::new(0.0, 0.0),

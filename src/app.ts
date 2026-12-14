@@ -910,7 +910,7 @@ export class EchoBrowserController {
     if (this.status.vpn.phase === "awaiting_captcha") {
       return true;
     }
-    if (this.activeOverlay !== null) {
+    if (this.activeOverlay !== null || this.contextMenu !== null) {
       return true;
     }
     const tab = this.activeTab();
@@ -1002,7 +1002,9 @@ export class EchoBrowserController {
     this.lastCreatedTabId = null;
 
     this.root.innerHTML = `
-      <div class="echo-shell">
+      <div class="echo-shell ${
+        tab.url === "echo://newtab" ? "is-newtab" : "is-webpage"
+      }">
         <header id="browser-top-chrome" class="top-chrome">
           <div class="tab-strip-bar ${
             isMacDesktop ? "platform-macos" : "platform-win"
@@ -1188,21 +1190,7 @@ export class EchoBrowserController {
         </header>
 
         <main class="content-stage">
-          ${
-            tab.url === "echo://newtab"
-              ? this.renderNewTabDashboard()
-              : this.activeOverlay !== null
-                ? `
-                  <div class="paused-page-placeholder">
-                    <div class="paused-page-icon">${icons.globe}</div>
-                    <div class="paused-page-title">${escapeHtml(
-                      tab.title || tab.url
-                    )}</div>
-                    <div class="paused-page-url">${escapeHtml(tab.url)}</div>
-                  </div>
-                `
-                : ""
-          }
+          ${tab.url === "echo://newtab" ? this.renderNewTabDashboard() : ""}
         </main>
 
         <footer id="mobile-bottom-bar" class="mobile-bottom-bar">
