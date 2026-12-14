@@ -105,7 +105,7 @@ npx tauri build --target x86_64-pc-windows-msvc
 # iOS (iOS 17.0+, 纯 WebKit ProxyConfiguration)
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 IPHONEOS_DEPLOYMENT_TARGET=17.0 npx tauri ios init
-IPHONEOS_DEPLOYMENT_TARGET=17.0 npx tauri ios build
+IPHONEOS_DEPLOYMENT_TARGET=17.0 npx tauri ios build --no-sign --target aarch64
 
 # Android (.apk / .aab)
 rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android

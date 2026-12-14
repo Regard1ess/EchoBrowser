@@ -94,7 +94,7 @@ jobs:
 
   build-ios:
     name: "Phase 2 — Build iOS 17+ (WebKit ProxyConfiguration)"
-    needs: verify-core
+    needs: [build-macos, build-windows]
     runs-on: macos-latest
     steps:
       - name: Checkout repository
@@ -122,19 +122,16 @@ jobs:
             echo "export IPHONEOS_DEPLOYMENT_TARGET=17.0"
           } >> ~/.zshenv
           npm ci
-          npm run build
           npx tauri ios init --ci --skip-targets-install
           if grep -RIn "com\.apple\.developer\.networking\.networkextension\|NetworkExtension" src-tauri/gen/apple/; then
             echo "ERROR: iOS project unexpectedly includes NetworkExtension entitlement!"
             exit 1
           fi
-          XCODEPROJ=$(ls -d src-tauri/gen/apple/*.xcodeproj | head -n 1)
-          SCHEME=$(xcodebuild -list -json -project "$XCODEPROJ" | python3 -c 'import sys,json; s=json.load(sys.stdin)["project"]["schemes"]; ios=[x for x in s if "iOS" in x]; print(ios[0] if ios else s[0])')
-          xcodebuild -project "$XCODEPROJ" -scheme "$SCHEME" -configuration Release -destination "generic/platform=iOS" -derivedDataPath src-tauri/gen/apple/DerivedData CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" build
+          npx tauri ios build --ci --no-sign --target aarch64
 
   build-android:
     name: "Phase 2 — Build Android (.apk / .aab)"
-    needs: verify-core
+    needs: [build-macos, build-windows]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -151,16 +148,32 @@ jobs:
           distribution: "temurin"
           java-version: "21"
 
-      - name: Setup Android SDK & NDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK 37 & NDK 27 & Build APK/AAB
+      - name: Configure Android SDK 37 & NDK & Build APK/AAB
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager --install "ndk;27.2.12479018" "platforms;android-37" || sdkmanager --install "ndk;27.2.12479018" "platforms;android-36"
-          yes | sdkmanager --licenses > /dev/null || true
-          export NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_ROOT/cmdline-tools" ]; then
+            mkdir -p "$SDK_ROOT/cmdline-tools"
+            curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip -o /tmp/cmdtools.zip
+            unzip -q /tmp/cmdtools.zip -d "$SDK_ROOT/cmdline-tools"
+            mv "$SDK_ROOT/cmdline-tools/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+          fi
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools" "platforms;android-36"
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platforms;android-37" || true
+          NDK_DIR=$(find "$SDK_ROOT/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$NDK_DIR" ]; then
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "ndk;29.0.13846066" || "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "ndk;27.2.12479018"
+            NDK_DIR=$(find "$SDK_ROOT/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+          export ANDROID_HOME="$SDK_ROOT"
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+          export NDK_HOME="$NDK_DIR"
+          export ANDROID_NDK_HOME="$NDK_DIR"
+          export ANDROID_NDK_ROOT="$NDK_DIR"
+          export ANDROID_NDK="$NDK_DIR"
+          export PATH="$SDK_ROOT/platform-tools:$PATH"
           rustup target add aarch64-linux-android x86_64-linux-android
           npm ci
           npx tauri android init --ci --skip-targets-install
