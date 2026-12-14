@@ -214,6 +214,7 @@ pub fn apply_sit_routing(session: Session, _routing_mode: RoutingMode) -> Sessio
         "myportal.sit.edu.cn",
         "xg.sit.edu.cn",
         "lib.sit.edu.cn",
+        "lib3.sit.edu.cn",
         "authserver.sit.edu.cn",
     ] {
         domain_rules.insert(domain.to_string(), full_rule.clone());
@@ -1415,5 +1416,63 @@ mod tests {
             .check_session_health(session, "jwxt.sit.edu.cn".to_string())
             .await;
         assert!(!healthy_after_close, "closed packet transport must report unhealthy");
+    }
+
+    #[tokio::test]
+    async fn apply_sit_routing_whitelists_lib3_and_jwxt_domains() {
+        let mut resources = ResourceSet::default();
+        resources.ip_rules.push(IpRule {
+            ip_min: "10.0.0.0".parse().unwrap(),
+            ip_max: "10.255.255.255".parse().unwrap(),
+            port_min: 1,
+            port_max: 65535,
+            protocol: RouteProtocol::All,
+        });
+        let dns_map = HashMap::from([
+            (
+                "jwxt.sit.edu.cn".to_string(),
+                "210.35.66.210".parse().unwrap(),
+            ),
+            (
+                "lib3.sit.edu.cn".to_string(),
+                "210.35.96.123".parse().unwrap(),
+            ),
+        ]);
+        let resolver = SessionResolver::new(dns_map.clone(), None, dns_map);
+        let transport = TransportStack::new(|_| async {
+            let (stream, _) = tokio::io::duplex(16);
+            Ok(VpnStream::new(stream))
+        });
+        let session = Session::new(
+            Ipv4Addr::new(10, 251, 0, 18),
+            resources,
+            resolver,
+            transport,
+        );
+        let session = apply_sit_routing(session, RoutingMode::SmartSplit);
+
+        assert!(session
+            .local_route_overrides()
+            .domain_rules()
+            .contains_key("lib3.sit.edu.cn"));
+        assert!(session
+            .local_route_overrides()
+            .domain_rules()
+            .contains_key("jwxt.sit.edu.cn"));
+
+        assert_eq!(
+            session
+                .plan_tcp_connect(("lib3.sit.edu.cn", 443_u16))
+                .await
+                .unwrap(),
+            smelly_connect::session::RoutePlan::VpnResolved("210.35.96.123:443".parse().unwrap())
+        );
+        assert_eq!(
+            session
+                .plan_tcp_connect(("jwxt.sit.edu.cn", 443_u16))
+                .await
+                .unwrap(),
+            smelly_connect::session::RoutePlan::VpnResolved("210.35.66.210:443".parse().unwrap())
+        );
     }
 }
