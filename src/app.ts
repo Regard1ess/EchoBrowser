@@ -416,7 +416,116 @@ export class EchoBrowserController {
       }
     });
 
+    void echoApi.onShortcut((action) => {
+      this.handleShortcutAction(action);
+    });
+
+    window.addEventListener("keydown", (ev) => {
+      if (!this.root.isConnected || this.isImeComposing) return;
+      if (ev.altKey || ev.shiftKey) return;
+
+      const isMac = this.platform === "macos";
+      const isTauri =
+        "__TAURI_INTERNALS__" in window || "__TAURI__" in window;
+
+      // On macOS Tauri desktop, native menu accelerators handle Cmd+T/W/Y/J/Q globally;
+      // in non-Tauri/test environments handle metaKey here too.
+      if (isMac) {
+        if (isTauri || !ev.metaKey || ev.ctrlKey) return;
+        const k = ev.key.toLowerCase();
+        if (k === "t") {
+          ev.preventDefault();
+          this.handleShortcutAction("new-tab");
+        } else if (k === "w") {
+          ev.preventDefault();
+          this.handleShortcutAction("close-tab");
+        } else if (k === "y") {
+          ev.preventDefault();
+          this.handleShortcutAction("open-history");
+        } else if (k === "j") {
+          ev.preventDefault();
+          this.handleShortcutAction("open-downloads");
+        }
+        return;
+      }
+
+      // Windows / Linux: Ctrl+T, Ctrl+W, Ctrl+H, Ctrl+J, Ctrl+R
+      if (!ev.ctrlKey || ev.metaKey) return;
+      const k = ev.key.toLowerCase();
+      if (k === "t") {
+        ev.preventDefault();
+        this.handleShortcutAction("new-tab");
+      } else if (k === "w") {
+        ev.preventDefault();
+        this.handleShortcutAction("close-tab");
+      } else if (k === "h") {
+        ev.preventDefault();
+        this.handleShortcutAction("open-history");
+      } else if (k === "j") {
+        ev.preventDefault();
+        this.handleShortcutAction("open-downloads");
+      } else if (k === "r") {
+        ev.preventDefault();
+        this.handleShortcutAction("reload-tab");
+      }
+    });
+
     window.addEventListener("resize", () => this.syncNativeViewportInset());
+  }
+
+  private handleShortcutAction(action: string): void {
+    const tab = this.activeTab();
+    switch (action) {
+      case "new-tab": {
+        this.openOverlay(null);
+        this.omniboxDraft = null;
+        const prevIds = new Set(this.tabsState.tabs.map((t) => t.id));
+        void echoApi.createTab().then((next) => {
+          const added = next.tabs.find((t) => !prevIds.has(t.id));
+          this.lastCreatedTabId = added?.id ?? next.active_tab_id;
+          this.tabsState = next;
+          this.render();
+          this.root.querySelector<HTMLInputElement>("#omnibox-input")?.focus();
+        });
+        break;
+      }
+      case "close-tab": {
+        if (!tab) return;
+        this.openOverlay(null);
+        this.omniboxDraft = null;
+        void echoApi.closeTab(tab.id).then((next) => {
+          this.tabsState = next;
+          this.render();
+        });
+        break;
+      }
+      case "reload-tab": {
+        if (!tab) return;
+        void echoApi.tabAction(tab.id, "reload");
+        break;
+      }
+      case "open-history": {
+        this.openOverlay("more");
+        this.render();
+        this.root
+          .querySelector<HTMLInputElement>("#history-search-input")
+          ?.focus();
+        void echoApi.listHistory().then((items) => {
+          this.history = items;
+          if (this.activeOverlay === "more") {
+            this.updateHistoryListDom();
+          }
+        });
+        break;
+      }
+      case "open-downloads": {
+        this.openOverlay("downloads");
+        this.render();
+        break;
+      }
+      default:
+        break;
+    }
   }
 
   private safeRenderPreservingFocus(): void {

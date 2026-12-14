@@ -505,4 +505,9 @@ export const echoApi = {
     if (!isTauriRuntime()) return () => {};
     return listen<LogEntry>("echo://log-entry", (ev) => cb(ev.payload));
   },
+
+  async onShortcut(cb: (action: string) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<string>("echo://shortcut", (ev) => cb(ev.payload));
+  },
 };

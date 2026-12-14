@@ -234,4 +234,84 @@ describe("EchoBrowser Borderless Chrome UI, History, Terminal Hub, IME & Log Scr
     expect(root.querySelector("#log-keyword-input")).toBe(kwInput);
     expect(kwInput.value).toBe("上海");
   });
+
+  it("supports macOS keyboard shortcuts Cmd+T, Cmd+W, Cmd+Y, Cmd+J", async () => {
+    resetMockStateForTests("macos");
+    document.body.innerHTML = `<div id="app"></div>`;
+    const root = document.getElementById("app")!;
+    const controller = new EchoBrowserController(root);
+    await controller.mount();
+
+    root.querySelector<HTMLButtonElement>("#btn-login-skip")?.click();
+    expect(root.querySelectorAll(".tab-item").length).toBe(1);
+
+    // Cmd+T -> new tab
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "t", metaKey: true, cancelable: true })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(root.querySelectorAll(".tab-item").length).toBe(2);
+
+    // Cmd+W -> close current tab (not entire app)
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "w", metaKey: true, cancelable: true })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(root.querySelectorAll(".tab-item").length).toBe(1);
+
+    // Cmd+Y -> open history menu
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "y", metaKey: true, cancelable: true })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(root.querySelector("#more-modal")).not.toBeNull();
+    expect(root.querySelector("#more-modal")?.textContent).toContain("历史记录");
+
+    // Cmd+J -> open downloads modal
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "j", metaKey: true, cancelable: true })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(root.querySelector("#downloads-modal")).not.toBeNull();
+  });
+
+  it("supports Windows keyboard shortcuts Ctrl+T, Ctrl+W, Ctrl+H, Ctrl+J", async () => {
+    resetMockStateForTests("windows");
+    document.body.innerHTML = `<div id="app"></div>`;
+    const root = document.getElementById("app")!;
+    const controller = new EchoBrowserController(root);
+    await controller.mount();
+
+    root.querySelector<HTMLButtonElement>("#btn-login-skip")?.click();
+    expect(root.querySelectorAll(".tab-item").length).toBe(1);
+
+    // Ctrl+T -> new tab
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "t", ctrlKey: true, cancelable: true })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(root.querySelectorAll(".tab-item").length).toBe(2);
+
+    // Ctrl+W -> close current tab
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "w", ctrlKey: true, cancelable: true })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(root.querySelectorAll(".tab-item").length).toBe(1);
+
+    // Ctrl+H -> open history menu
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "h", ctrlKey: true, cancelable: true })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(root.querySelector("#more-modal")).not.toBeNull();
+    expect(root.querySelector("#more-modal")?.textContent).toContain("历史记录");
+
+    // Ctrl+J -> open downloads modal
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "j", ctrlKey: true, cancelable: true })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(root.querySelector("#downloads-modal")).not.toBeNull();
+  });
 });

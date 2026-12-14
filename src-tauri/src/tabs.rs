@@ -574,11 +574,70 @@ impl BrowserTabsController {
         let ctrl_dl = Arc::clone(self);
         let app_dl = app.clone();
 
+        #[cfg(not(target_os = "macos"))]
         let builder = WebviewBuilder::new(tab_id, WebviewUrl::External(parsed_url))
             .proxy_url(proxy_url)
-            .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) EchoBrowser/0.1.0 Safari/605.1.15")
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) EchoBrowser/0.1.0 Safari/537.36")
+            .initialization_script(
+                r#"
+                (function() {
+                  if (window.__echoShortcutHooked) return;
+                  window.__echoShortcutHooked = true;
+                  window.addEventListener('keydown', function(e) {
+                    if (e.ctrlKey && !e.altKey && !e.metaKey) {
+                      var k = (e.key || '').toLowerCase();
+                      var act = null;
+                      if (k === 't') act = 'new-tab';
+                      else if (k === 'w') act = 'close-tab';
+                      else if (k === 'h') act = 'open-history';
+                      else if (k === 'j') act = 'open-downloads';
+                      else if (k === 'r') act = 'reload-tab';
+                      if (act) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        window.location.href = 'https://echo-shortcut.invalid/' + act;
+                      }
+                    }
+                  }, true);
+                })();
+                "#,
+            );
+
+        #[cfg(target_os = "macos")]
+        let builder = WebviewBuilder::new(tab_id, WebviewUrl::External(parsed_url))
+            .proxy_url(proxy_url)
+            .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) EchoBrowser/0.1.0 Safari/605.1.15");
+
+        let builder = builder
             .on_navigation(move |nav_url| {
                 let s = nav_url.as_str().to_string();
+                if let Some(action) = s.strip_prefix("https://echo-shortcut.invalid/") {
+                    let action = action.to_string();
+                    let ctrl = Arc::clone(&ctrl_nav);
+                    let handle = app_nav.clone();
+                    let tab_id_owned = id_nav.clone();
+                    tauri::async_runtime::spawn(async move {
+                        match action.as_str() {
+                            "new-tab" => {
+                                let _ = ctrl.create_tab(&handle, None).await;
+                            }
+                            "close-tab" => {
+                                let _ = ctrl.close_tab(&handle, &tab_id_owned).await;
+                            }
+                            "reload-tab" => {
+                                let _ = ctrl.tab_action(&handle, &tab_id_owned, "reload").await;
+                            }
+                            "open-history" => {
+                                let _ = handle.emit("echo://shortcut", "open-history");
+                            }
+                            "open-downloads" => {
+                                let _ = handle.emit("echo://shortcut", "open-downloads");
+                            }
+                            _ => {}
+                        }
+                    });
+                    return false;
+                }
                 ctrl_nav.update_tab_metadata(&app_nav, &id_nav, None, Some(s), None);
                 true
             })

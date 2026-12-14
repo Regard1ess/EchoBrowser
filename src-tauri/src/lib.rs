@@ -1,6 +1,9 @@
 pub mod logging;
 pub mod tabs;
 
+use std::sync::atomic::AtomicBool;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -10,6 +13,8 @@ use echo_core::{
 use logging::{EchoLogStore, LogsSnapshotPayload};
 use serde::Serialize;
 use tabs::{BrowserTabsController, DownloadRecord, TabsStatePayload};
+#[cfg(target_os = "macos")]
+use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 #[cfg(desktop)]
 use tauri::WindowEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl};
@@ -21,6 +26,7 @@ pub struct EchoAppState {
     pub tabs: Arc<BrowserTabsController>,
     pub proxy_mechanism: Arc<RwLock<String>>,
     pub log_store: Arc<EchoLogStore>,
+    pub is_quitting: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize)]
@@ -559,15 +565,163 @@ pub fn run() {
                 vpn.history().clone(),
             );
 
+            let is_quitting = Arc::new(AtomicBool::new(false));
+
+            #[cfg(target_os = "macos")]
+            {
+                let app_submenu = SubmenuBuilder::new(app, "EchoBrowser")
+                    .item(&PredefinedMenuItem::about(app, Some("关于 EchoBrowser"), None)?)
+                    .separator()
+                    .item(&PredefinedMenuItem::services(app, None)?)
+                    .separator()
+                    .item(&PredefinedMenuItem::hide(app, Some("隐藏 EchoBrowser"))?)
+                    .item(&PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?)
+                    .item(&PredefinedMenuItem::show_all(app, Some("全部显示"))?)
+                    .separator()
+                    .item(
+                        &MenuItemBuilder::with_id("echo-quit", "退出 EchoBrowser")
+                            .accelerator("Cmd+Q")
+                            .build(app)?,
+                    )
+                    .build()?;
+
+                let file_submenu = SubmenuBuilder::new(app, "文件")
+                    .item(
+                        &MenuItemBuilder::with_id("echo-new-tab", "新建标签页")
+                            .accelerator("Cmd+T")
+                            .build(app)?,
+                    )
+                    .item(
+                        &MenuItemBuilder::with_id("echo-close-tab", "关闭标签页")
+                            .accelerator("Cmd+W")
+                            .build(app)?,
+                    )
+                    .separator()
+                    .item(
+                        &MenuItemBuilder::with_id("echo-hide-window", "关闭窗口")
+                            .accelerator("Cmd+Shift+W")
+                            .build(app)?,
+                    )
+                    .build()?;
+
+                let edit_submenu = SubmenuBuilder::new(app, "编辑")
+                    .undo()
+                    .redo()
+                    .separator()
+                    .cut()
+                    .copy()
+                    .paste()
+                    .select_all()
+                    .build()?;
+
+                let view_submenu = SubmenuBuilder::new(app, "查看")
+                    .item(
+                        &MenuItemBuilder::with_id("echo-reload-tab", "重新加载")
+                            .accelerator("Cmd+R")
+                            .build(app)?,
+                    )
+                    .separator()
+                    .item(
+                        &MenuItemBuilder::with_id("echo-open-history", "历史记录")
+                            .accelerator("Cmd+Y")
+                            .build(app)?,
+                    )
+                    .item(
+                        &MenuItemBuilder::with_id("echo-open-downloads", "下载内容")
+                            .accelerator("Cmd+J")
+                            .build(app)?,
+                    )
+                    .build()?;
+
+                let window_submenu = SubmenuBuilder::new(app, "窗口")
+                    .minimize()
+                    .maximize()
+                    .fullscreen()
+                    .build()?;
+
+                let menu = MenuBuilder::new(app)
+                    .items(&[
+                        &app_submenu,
+                        &file_submenu,
+                        &edit_submenu,
+                        &view_submenu,
+                        &window_submenu,
+                    ])
+                    .build()?;
+                app.set_menu(menu)?;
+
+                let quitting_for_menu = Arc::clone(&is_quitting);
+                app.on_menu_event(move |app_handle, event| {
+                    let id = event.id().as_ref();
+                    match id {
+                        "echo-new-tab" => {
+                            let handle = app_handle.clone();
+                            tauri::async_runtime::spawn(async move {
+                                if let Some(state) = handle.try_state::<EchoAppState>() {
+                                    let _ = state.tabs.create_tab(&handle, None).await;
+                                }
+                            });
+                        }
+                        "echo-close-tab" => {
+                            let handle = app_handle.clone();
+                            tauri::async_runtime::spawn(async move {
+                                if let Some(state) = handle.try_state::<EchoAppState>() {
+                                    let active_id = state.tabs.snapshot().active_tab_id;
+                                    let _ = state.tabs.close_tab(&handle, &active_id).await;
+                                }
+                            });
+                        }
+                        "echo-reload-tab" => {
+                            let handle = app_handle.clone();
+                            tauri::async_runtime::spawn(async move {
+                                if let Some(state) = handle.try_state::<EchoAppState>() {
+                                    let active_id = state.tabs.snapshot().active_tab_id;
+                                    let _ = state.tabs.tab_action(&handle, &active_id, "reload").await;
+                                }
+                            });
+                        }
+                        "echo-open-history" => {
+                            let _ = app_handle.emit("echo://shortcut", "open-history");
+                        }
+                        "echo-open-downloads" => {
+                            let _ = app_handle.emit("echo://shortcut", "open-downloads");
+                        }
+                        "echo-hide-window" => {
+                            if let Some(window) = app_handle.get_window("main") {
+                                let _ = window.hide();
+                            }
+                        }
+                        "echo-quit" => {
+                            quitting_for_menu.store(true, Ordering::SeqCst);
+                            app_handle.exit(0);
+                        }
+                        _ => {}
+                    }
+                });
+            }
+
             #[cfg(desktop)]
             if let Some(window) = app.get_window("main") {
                 let tabs_for_ev = Arc::clone(&tabs);
                 let handle_for_ev = app.handle().clone();
+                let quitting_for_close = Arc::clone(&is_quitting);
+                let window_for_close = window.clone();
                 window.on_window_event(move |event| match event {
                     WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                         tabs_for_ev.sync_layout(&handle_for_ev);
                         let ws = query_window_state(&handle_for_ev);
                         let _ = handle_for_ev.emit("echo://window-state", &ws);
+                    }
+                    WindowEvent::CloseRequested { api, .. } => {
+                        #[cfg(target_os = "macos")]
+                        if !quitting_for_close.load(Ordering::SeqCst) {
+                            api.prevent_close();
+                            let _ = window_for_close.hide();
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            let _ = (&api, &quitting_for_close, &window_for_close);
+                        }
                     }
                     _ => {}
                 });
@@ -606,6 +760,7 @@ pub fn run() {
                 tabs,
                 proxy_mechanism,
                 log_store: Arc::clone(&log_store_for_setup),
+                is_quitting,
             });
 
             Ok(())
@@ -642,11 +797,21 @@ pub fn run() {
         .expect("error while building EchoBrowser");
 
     app.run(|app_handle, event| {
-        if let RunEvent::Exit = event
-            && let Some(state) = app_handle.try_state::<EchoAppState>()
-        {
-            info!("EchoBrowser 正在退出，正在关闭 VPN 隧道与自动重连守护");
-            tauri::async_runtime::block_on(state.vpn.shutdown());
+        match event {
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => {
+                if let Some(window) = app_handle.get_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
+            RunEvent::Exit => {
+                if let Some(state) = app_handle.try_state::<EchoAppState>() {
+                    info!("EchoBrowser 正在退出，正在关闭 VPN 隧道与自动重连守护");
+                    tauri::async_runtime::block_on(state.vpn.shutdown());
+                }
+            }
+            _ => {}
         }
     });
 }
