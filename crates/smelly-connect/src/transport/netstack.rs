@@ -43,6 +43,7 @@ const OUTBOUND_PACKET_CAPACITY: usize = 1024;
 #[derive(Clone)]
 struct SmolStack {
     actor: NetstackActorHandle,
+    closed_rx: tokio::sync::watch::Receiver<bool>,
 }
 
 #[derive(Clone)]
@@ -216,6 +217,7 @@ pub fn build_transport_from_packet_device(
 ) -> io::Result<TransportStack> {
     let outbound_tx = device.outbound_sender();
     let stack = SmolStack::new(local_ip, inbound_rx, outbound_tx);
+    let closed_rx = stack.closed_rx.clone();
     let connect_stack = stack.clone();
     let udp_stack = stack.clone();
     let ping_stack = stack.clone();
@@ -236,7 +238,8 @@ pub fn build_transport_from_packet_device(
     .with_icmp_pinger(move |target| {
         let stack = ping_stack.clone();
         async move { stack.ping(target).await }
-    }))
+    })
+    .with_closed_receiver(closed_rx))
 }
 
 impl SmolStack {
@@ -276,10 +279,12 @@ impl SmolStack {
             next_icmp_seq: 1,
         };
 
+        let (closed_tx, closed_rx) = tokio::sync::watch::channel(false);
         tokio::spawn(async move {
             if let Err(err) = actor.run(inbound_rx, outbound_tx, commands_rx).await {
                 warn!(error = %err, "netstack actor stopped");
             }
+            let _ = closed_tx.send(true);
         });
 
         Self {
@@ -287,6 +292,7 @@ impl SmolStack {
                 commands: commands_tx,
                 shutdown_error,
             },
+            closed_rx,
         }
     }
 

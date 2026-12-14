@@ -374,6 +374,16 @@ pub struct TunnelConnection {
     pub master_secret: [u8; 48],
 }
 
+#[cfg(feature = "tokio")]
+fn configure_tunnel_tcp_socket(stream: &tokio::net::TcpStream) {
+    let _ = stream.set_nodelay(true);
+    let sock_ref = socket2::SockRef::from(stream);
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(std::time::Duration::from_secs(20))
+        .with_interval(std::time::Duration::from_secs(10));
+    let _ = sock_ref.set_tcp_keepalive(&keepalive);
+}
+
 /// 证书验证需要 Tokio runtime 启用 time driver（`enable_time` 或 `enable_all`）。
 /// 未启用时，证书补链会触发 panic。
 #[cfg(feature = "tokio")]
@@ -387,6 +397,7 @@ pub async fn connect_and_read_server_hello_for_server(
     use tokio::io::AsyncWriteExt;
 
     let mut stream = tokio::net::TcpStream::connect(addr).await?;
+    configure_tunnel_tcp_socket(&stream);
     let hello = build_client_hello_record(config);
     stream.write_all(&hello).await?;
 
@@ -458,6 +469,7 @@ pub async fn connect_tunnel_for_server(
     use tokio::io::AsyncWriteExt;
 
     let mut stream = tokio::net::TcpStream::connect(addr).await?;
+    configure_tunnel_tcp_socket(&stream);
     let client_hello_record = build_client_hello_record(config);
     stream.write_all(&client_hello_record).await?;
 

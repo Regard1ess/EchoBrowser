@@ -19,6 +19,7 @@ pub struct TransportStack {
     connector: Arc<Connector>,
     udp_binder: Option<Arc<UdpBinder>>,
     pinger: Option<Arc<Pinger>>,
+    closed_rx: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 impl TransportStack {
@@ -31,6 +32,31 @@ impl TransportStack {
             connector: Arc::new(move |target| Box::pin(connector(target))),
             udp_binder: None,
             pinger: None,
+            closed_rx: None,
+        }
+    }
+
+    pub fn with_closed_receiver(mut self, closed_rx: tokio::sync::watch::Receiver<bool>) -> Self {
+        self.closed_rx = Some(closed_rx);
+        self
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed_rx.as_ref().is_some_and(|rx| *rx.borrow())
+    }
+
+    pub async fn wait_closed(&self) {
+        let Some(mut rx) = self.closed_rx.clone() else {
+            std::future::pending::<()>().await;
+            return;
+        };
+        loop {
+            if *rx.borrow_and_update() {
+                return;
+            }
+            if rx.changed().await.is_err() {
+                return;
+            }
         }
     }
 

@@ -369,14 +369,49 @@ pub(crate) fn resolve_server_addr(server: &str) -> Result<SocketAddr, Error> {
 }
 
 pub(crate) async fn resolve_server_addr_async(server: &str) -> Result<SocketAddr, Error> {
-    let server = server.to_string();
-    tokio::task::spawn_blocking(move || resolve_server_addr(&server))
+    let target = if server.contains(':') {
+        server.to_string()
+    } else {
+        format!("{server}:443")
+    };
+    if let Ok(literal) = target.parse::<SocketAddr>() {
+        return Ok(literal);
+    }
+
+    let port = target
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse::<u16>().ok())
+        .unwrap_or(443);
+    let host = configured_server_identity(server);
+
+    let server_owned = server.to_string();
+    let os_resolved = tokio::task::spawn_blocking(move || resolve_server_addr(&server_owned))
         .await
         .map_err(|err| {
             Error::TunnelBootstrap(TunnelBootstrapError::HandshakeFailed(format!(
                 "server resolution task join failed: {err}"
             )))
-        })?
+        })?;
+
+    match os_resolved {
+        Ok(addr) => {
+            if let std::net::IpAddr::V4(v4) = addr.ip()
+                && crate::resolver::is_fake_or_unroutable_vpn_ipv4(v4)
+            {
+                if let Ok(clean_v4) = crate::resolver::resolve_clean_external_ipv4(&host).await {
+                    return Ok(SocketAddr::new(std::net::IpAddr::V4(clean_v4), port));
+                }
+            }
+            Ok(addr)
+        }
+        Err(orig_err) => {
+            if let Ok(clean_v4) = crate::resolver::resolve_clean_external_ipv4(&host).await {
+                Ok(SocketAddr::new(std::net::IpAddr::V4(clean_v4), port))
+            } else {
+                Err(orig_err)
+            }
+        }
+    }
 }
 
 // ============================================================

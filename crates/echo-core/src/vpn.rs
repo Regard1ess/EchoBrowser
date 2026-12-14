@@ -106,20 +106,72 @@ pub trait SessionConnector: Send + Sync + 'static {
         keepalive_host: String,
     ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
         Box::pin(async move {
-            let target = IcmpKeepAliveTarget::from(keepalive_host);
-            let Ok(ip) = session.resolve_icmp_target(target).await else {
-                // If campus DNS isn't resolvable via static_dns, treat tunnel alive unless transport ping fails on client_ip
-                return true;
-            };
-            for attempt in 0..3 {
-                if session.icmp_ping_ip(ip).await.is_ok() {
-                    return true;
-                }
-                if attempt < 2 {
-                    tokio::time::sleep(Duration::from_millis(250)).await;
+            use smelly_connect::session::RoutePlan;
+            use tokio::io::AsyncWriteExt;
+
+            if session.is_transport_closed() {
+                return false;
+            }
+
+            let mut candidates = Vec::with_capacity(3);
+            if !keepalive_host.trim().is_empty() {
+                candidates.push(keepalive_host);
+            }
+            for fallback in ["myportal.sit.edu.cn", "portal.sit.edu.cn"] {
+                if !candidates
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(fallback))
+                {
+                    candidates.push(fallback.to_string());
                 }
             }
-            false
+
+            let mut attempted_vpn_tcp = false;
+            for host in &candidates {
+                if session.is_transport_closed() {
+                    return false;
+                }
+                if let Ok(RoutePlan::VpnResolved(_)) =
+                    session.plan_tcp_connect((host.as_str(), 443)).await
+                {
+                    attempted_vpn_tcp = true;
+                    match tokio::time::timeout(
+                        Duration::from_secs(4),
+                        session.connect_tcp((host.as_str(), 443)),
+                    )
+                    .await
+                    {
+                        Ok(Ok(mut stream)) => {
+                            let _ = stream.shutdown().await;
+                            return true;
+                        }
+                        Ok(Err(_)) if session.is_transport_closed() => {
+                            return false;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            for host in &candidates {
+                let target = IcmpKeepAliveTarget::from(host.as_str());
+                if let Ok(ip) = session.resolve_icmp_target(target).await
+                    && tokio::time::timeout(
+                        Duration::from_millis(1500),
+                        session.icmp_ping_ip(ip),
+                    )
+                    .await
+                    .is_ok_and(|res| res.is_ok())
+                {
+                    return true;
+                }
+            }
+
+            if attempted_vpn_tcp {
+                false
+            } else {
+                !session.is_transport_closed()
+            }
         })
     }
 }
@@ -182,8 +234,8 @@ impl Default for SupervisorTimingConfig {
         Self {
             connect_timeout: Duration::from_secs(25),
             captcha_timeout: Duration::from_secs(180),
-            healthcheck_interval: Duration::from_secs(20),
-            keepalive_interval: Duration::from_secs(15),
+            healthcheck_interval: Duration::from_secs(30),
+            keepalive_interval: Duration::from_secs(25),
             backoff_base: Duration::from_secs(1),
             backoff_max: Duration::from_secs(30),
             keepalive_host: DEFAULT_KEEPALIVE_HOST.to_string(),
@@ -683,17 +735,6 @@ fn spawn_supervisor_loop(
                             .set_session(Some(session.clone()), ProxyVpnPhase::Connected)
                             .await;
 
-                        // Attach background ICMP keepalive detector
-                        let (keepalive_fail_tx, mut keepalive_fail_rx) =
-                            mpsc::unbounded_channel::<()>();
-                        let _keepalive_guard = session.start_icmp_keepalive_with_failure_handler(
-                            timing.keepalive_host.clone(),
-                            timing.keepalive_interval,
-                            move || {
-                                let _ = keepalive_fail_tx.send(());
-                            },
-                        );
-
                         info!(
                             server = FIXED_VPN_URL,
                             %client_ip,
@@ -746,6 +787,10 @@ fn spawn_supervisor_loop(
                                         None => break 'outer,
                                     }
                                 }
+                                () = session.wait_transport_closed() => {
+                                    warn!("VPN packet transport closed; scheduling immediate auto-reconnect");
+                                    break "校园网加密隧道连接已断开，正在自动恢复".to_string();
+                                }
                                 Some(anomaly) = anomaly_rx.recv() => {
                                     // Debounce & actively probe tunnel health
                                     while anomaly_rx.try_recv().is_ok() {}
@@ -755,16 +800,6 @@ fn spawn_supervisor_loop(
                                     if !alive {
                                         warn!(reason = %anomaly, "VPN tunnel failed active health probe; scheduling auto-reconnect");
                                         break format!("内网连接中断 ({anomaly})");
-                                    }
-                                }
-                                Some(()) = keepalive_fail_rx.recv() => {
-                                    while keepalive_fail_rx.try_recv().is_ok() {}
-                                    let alive = connector
-                                        .check_session_health(session.clone(), timing.keepalive_host.clone())
-                                        .await;
-                                    if !alive {
-                                        warn!("ICMP keepalive failed 3 probes; scheduling auto-reconnect");
-                                        break "内网心跳超时，正在自动重连".to_string();
                                     }
                                 }
                                 _ = tokio::time::sleep(timing.healthcheck_interval) => {
@@ -1294,5 +1329,59 @@ mod tests {
 
         mgr.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn default_healthcheck_succeeds_via_tcp_443_when_icmp_is_filtered_and_detects_closed_transport() {
+        let (closed_tx, closed_rx) = tokio::sync::watch::channel(false);
+        let transport = TransportStack::new(|_target| async move {
+            let (client_side, _server_side) = tokio::io::duplex(1024);
+            Ok(VpnStream::new(client_side))
+        })
+        .with_icmp_pinger(|_ip| async move {
+            // Simulate jwxt.sit.edu.cn (210.35.66.210) dropping all ICMP Echo Requests
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "ICMP filtered by campus firewall",
+            ))
+        })
+        .with_closed_receiver(closed_rx);
+
+        let static_dns = HashMap::from([(
+            "jwxt.sit.edu.cn".to_string(),
+            "210.35.66.210".parse().unwrap(),
+        )]);
+        let mut resources = ResourceSet::default();
+        resources.ip_rules.push(IpRule {
+            ip_min: "210.35.64.0".parse().unwrap(),
+            ip_max: "210.35.95.255".parse().unwrap(),
+            port_min: 1,
+            port_max: 65535,
+            protocol: RouteProtocol::All,
+        });
+
+        let session = apply_sit_routing(
+            Session::new(
+                Ipv4Addr::new(2, 0, 1, 10),
+                resources,
+                SessionResolver::new(static_dns, None, HashMap::new()),
+                transport,
+            ),
+            RoutingMode::SmartSplit,
+        );
+
+        let prod_connector = SmellyConnectConnector;
+        // Must succeed quickly via TCP:443 even though ICMP is 100% blocked!
+        let healthy = prod_connector
+            .check_session_health(session.clone(), "jwxt.sit.edu.cn".to_string())
+            .await;
+        assert!(healthy, "TCP:443 liveness must keep VPN healthy when ICMP is filtered");
+
+        // Once packet transport closes, healthcheck immediately reports false
+        closed_tx.send(true).unwrap();
+        let healthy_after_close = prod_connector
+            .check_session_health(session, "jwxt.sit.edu.cn".to_string())
+            .await;
+        assert!(!healthy_after_close, "closed packet transport must report unhealthy");
     }
 }

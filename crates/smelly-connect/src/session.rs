@@ -205,6 +205,14 @@ impl EasyConnectSession {
         self
     }
 
+    pub fn is_transport_closed(&self) -> bool {
+        self.inner.transport.is_closed()
+    }
+
+    pub async fn wait_transport_closed(&self) {
+        self.inner.transport.wait_closed().await;
+    }
+
     pub async fn resolve_icmp_target(
         &self,
         target: IcmpKeepAliveTarget,
@@ -442,13 +450,33 @@ impl EasyConnectSession {
             return self.plan_ip_route(ip, port, protocol);
         }
 
-        let ip = self
+        let domain_matches_server = self.inner.resources.matches_domain(&host, port, protocol);
+        let domain_matches_override = self
             .inner
-            .resolver
-            .resolve_for_vpn(&host)
-            .await
-            .map_err(Error::Resolve)?;
-        self.plan_host_route(&host, ip, port, protocol)
+            .local_route_overrides
+            .matches_domain(&host, port, protocol);
+
+        if self.inner.allow_all_routes || domain_matches_server || domain_matches_override {
+            let ip = self
+                .inner
+                .resolver
+                .resolve_for_vpn(&host)
+                .await
+                .map_err(Error::Resolve)?;
+            self.plan_host_route(&host, ip, port, protocol, domain_matches_server)
+        } else {
+            let ip = self
+                .inner
+                .resolver
+                .resolve_for_direct(&host)
+                .await
+                .map_err(Error::Resolve)?;
+            if !is_unroutable_vpn_ip(ip) && self.matches_ip_resource(ip, port, protocol) {
+                Ok(RoutePlan::VpnResolved(SocketAddr::new(ip, port)))
+            } else {
+                self.plan_direct_or_block(SocketAddr::new(ip, port))
+            }
+        }
     }
 
     fn plan_host_route(
@@ -457,11 +485,31 @@ impl EasyConnectSession {
         ip: IpAddr,
         port: u16,
         protocol: RouteProtocol,
+        domain_matches_server: bool,
     ) -> Result<RoutePlan, Error> {
+        let addr = SocketAddr::new(ip, port);
+        // Never send Clash/Surge Fake-IP (198.18.0.0/15) or bogon packets into Sangfor L3IP tunnel,
+        // as Sangfor immediately terminates the TLS data stream on unauthorized bogon destinations.
+        if is_unroutable_vpn_ip(ip) {
+            return self.plan_direct_or_block(addr);
+        }
+
         if self.inner.allow_all_routes || self.matches_any_resource(host, ip, port, protocol) {
-            Ok(RoutePlan::VpnResolved(SocketAddr::new(ip, port)))
+            // If a host ONLY matched a broad local wildcard override (e.g. `.sit.edu.cn`), was NOT in
+            // Sangfor's server-pushed `<Rc>` domain_rules, and resolved to an external public IP outside
+            // Sangfor's `<Rc>` ip_rules (such as a public cloud CDN), route it Direct so Sangfor's L3IP
+            // ACL never rejects the packet and drops the tunnel.
+            if !self.inner.allow_all_routes
+                && !domain_matches_server
+                && !self.matches_ip_resource(ip, port, protocol)
+                && !self.inner.resources.ip_rules.is_empty()
+                && !matches!(ip, IpAddr::V4(v4) if v4.is_private())
+            {
+                return self.plan_direct_or_block(addr);
+            }
+            Ok(RoutePlan::VpnResolved(addr))
         } else {
-            self.plan_direct_or_block(SocketAddr::new(ip, port))
+            self.plan_direct_or_block(addr)
         }
     }
 
@@ -472,6 +520,9 @@ impl EasyConnectSession {
         protocol: RouteProtocol,
     ) -> Result<RoutePlan, Error> {
         let addr = SocketAddr::new(IpAddr::V4(ip), port);
+        if crate::resolver::is_fake_or_unroutable_vpn_ipv4(ip) {
+            return self.plan_direct_or_block(addr);
+        }
         if self.inner.allow_all_routes || self.matches_ip_resource(IpAddr::V4(ip), port, protocol) {
             Ok(RoutePlan::VpnResolved(addr))
         } else {
@@ -511,7 +562,9 @@ impl EasyConnectSession {
             .await
             .map_err(Error::Resolve)?;
 
-        if !self.inner.allow_all_routes && !self.matches_any_resource(&host, ip, port, protocol) {
+        if is_unroutable_vpn_ip(ip)
+            || (!self.inner.allow_all_routes && !self.matches_any_resource(&host, ip, port, protocol))
+        {
             return Err(Error::RouteDecision(RouteDecisionError::TargetNotAllowed));
         }
 
@@ -524,7 +577,9 @@ impl EasyConnectSession {
         port: u16,
         protocol: RouteProtocol,
     ) -> Result<SocketAddr, Error> {
-        if !self.inner.allow_all_routes && !self.matches_ip_resource(IpAddr::V4(ip), port, protocol)
+        if crate::resolver::is_fake_or_unroutable_vpn_ipv4(ip)
+            || (!self.inner.allow_all_routes
+                && !self.matches_ip_resource(IpAddr::V4(ip), port, protocol))
         {
             return Err(Error::RouteDecision(RouteDecisionError::TargetNotAllowed));
         }
@@ -586,6 +641,13 @@ impl SessionUdpSocket {
         self.socket
             .local_addr()
             .map_err(|err| Error::Transport(TransportError::from_io(err)))
+    }
+}
+
+fn is_unroutable_vpn_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => crate::resolver::is_fake_or_unroutable_vpn_ipv4(v4),
+        IpAddr::V6(_) => true,
     }
 }
 
@@ -672,5 +734,46 @@ mod tests {
         assert!(weak.upgrade().is_some());
         drop(stream);
         assert!(weak.upgrade().is_none());
+    }
+
+    #[tokio::test]
+    async fn fake_ip_198_18_never_enters_sangfor_vpn_tunnel() {
+        let transport = TransportStack::new(|_| async {
+            panic!("Fake-IP must never be dispatched into VPN packet transport!");
+        });
+        let poisoned_dns = HashMap::from([
+            (
+                "authserver.sit.edu.cn".to_string(),
+                IpAddr::V4(Ipv4Addr::new(198, 18, 0, 15)),
+            ),
+            (
+                "xg.sit.edu.cn".to_string(),
+                IpAddr::V4(Ipv4Addr::new(198, 18, 0, 73)),
+            ),
+        ]);
+        let session = EasyConnectSession::new(
+            Ipv4Addr::new(2, 0, 1, 10),
+            ResourceSet::default(),
+            SessionResolver::new(poisoned_dns, None, HashMap::new()),
+            transport,
+        )
+        .with_route_policy(RoutePolicy::DirectNonResourceTargets)
+        .with_allow_all_routes(true);
+
+        // Even with allow_all_routes = true, Clash/Surge Fake-IPs (198.18.0.0/15) must be diverted away from the Sangfor tunnel
+        assert_eq!(
+            session
+                .plan_tcp_connect(("authserver.sit.edu.cn", 443_u16))
+                .await
+                .unwrap(),
+            RoutePlan::Direct("198.18.0.15:443".parse().unwrap())
+        );
+        assert_eq!(
+            session
+                .plan_tcp_connect(("198.18.0.73", 443_u16))
+                .await
+                .unwrap(),
+            RoutePlan::Direct("198.18.0.73:443".parse().unwrap())
+        );
     }
 }

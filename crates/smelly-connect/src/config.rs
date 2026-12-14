@@ -191,15 +191,28 @@ impl EasyConnectConfig {
         for (host, resolved) in &state.resources.static_dns {
             system_dns.insert(host.clone(), *resolved);
         }
+        let remote_dns_servers = crate::resolver::parse_remote_dns_servers(
+            state.resources.remote_dns_server.as_deref(),
+        );
+        tracing::info!(
+            %client_ip,
+            static_dns_count = state.resources.static_dns.len(),
+            remote_dns_servers = ?remote_dns_servers,
+            domain_rules = state.resources.domain_rules.len(),
+            ip_rules = state.resources.ip_rules.len(),
+            "EasyConnect session resources & campus DNS configured"
+        );
 
         let transport = crate::transport::netstack::build_transport_from_packet_device(
             device, inbound_rx, client_ip,
         )
         .map_err(|err| Error::Transport(crate::error::TransportError::from_io(err)))?;
+        let resolver = SessionResolver::new(std::collections::HashMap::new(), None, system_dns)
+            .with_vpn_dns(remote_dns_servers, transport.clone());
         let session = EasyConnectSession::new(
             client_ip,
             state.resources,
-            SessionResolver::new(std::collections::HashMap::new(), None, system_dns),
+            resolver,
             transport,
         );
         let keepalive = self.icmp_keepalive.as_ref().map(|keepalive| {

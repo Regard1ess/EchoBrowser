@@ -6,7 +6,7 @@ edition = "2024"
 [dependencies]
 rsa = "0.9"
 smelly-tls = { path = "../smelly-tls", features = ["tokio"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "io-util", "net"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "io-util", "net", "time"] }
 hex = "0.4"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "form"] }
 roxmltree = "0.21"

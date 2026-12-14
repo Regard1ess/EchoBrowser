@@ -33,10 +33,31 @@ fn apply_server_cert_policy(
     Ok(builder)
 }
 
+#[allow(dead_code)]
 pub(crate) fn build_reqwest_client(
     server_cert_policy: &ServerCertPolicy,
 ) -> Result<reqwest::Client, Error> {
-    apply_server_cert_policy(reqwest::Client::builder(), server_cert_policy)?
+    apply_server_cert_policy(reqwest::Client::builder().no_proxy(), server_cert_policy)?
+        .build()
+        .map_err(|err| Error::ControlPlane(ControlPlaneError::AuthFlowFailed(err.to_string())))
+}
+
+pub(crate) async fn build_reqwest_client_for_base_url(
+    server_cert_policy: &ServerCertPolicy,
+    base_url: &str,
+) -> Result<reqwest::Client, Error> {
+    let mut builder = apply_server_cert_policy(reqwest::Client::builder().no_proxy(), server_cert_policy)?;
+    if let Ok(parsed) = reqwest::Url::parse(base_url)
+        && let Some(host) = parsed.host_str()
+        && host.parse::<std::net::IpAddr>().is_err()
+    {
+        let port = parsed.port_or_known_default().unwrap_or(443);
+        let host_port = format!("{host}:{port}");
+        if let Ok(addr) = crate::auth::control::resolve_server_addr_async(&host_port).await {
+            builder = builder.resolve(host, addr);
+        }
+    }
+    builder
         .build()
         .map_err(|err| Error::ControlPlane(ControlPlaneError::AuthFlowFailed(err.to_string())))
 }

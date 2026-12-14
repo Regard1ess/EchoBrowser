@@ -3412,6 +3412,7 @@ dependencies = [
  "rustls",
  "rustls-native-certs",
  "sha1",
+ "socket2",
  "tokio",
  "tokio-rustls",
  "webpki-roots",

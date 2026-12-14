@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use smelly_connect::Session;
 use smelly_connect::error::TransportError;
 use smelly_connect::session::RoutePlan;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirectional};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{RwLock, mpsc, watch};
 use tokio::task::JoinSet;
@@ -369,14 +369,15 @@ async fn open_routed_upstream(
                         return Ok(OutboundStream::Vpn(vpn_stream));
                     }
                     Ok(Err(err)) => {
-                        if matches!(
-                            err,
-                            smelly_connect::Error::Transport(
-                                TransportError::ConnectionClosed
-                                    | TransportError::ConnectTimedOut
-                                    | TransportError::ConnectFailed(_)
+                        if session.is_transport_closed()
+                            || matches!(
+                                err,
+                                smelly_connect::Error::Transport(
+                                    TransportError::ConnectionClosed
+                                        | TransportError::ConnectTimedOut
+                                )
                             )
-                        ) {
+                        {
                             state.report_tunnel_anomaly(format!(
                                 "VPN upstream failed for {host}:{port}: {err}"
                             ));
@@ -497,15 +498,7 @@ async fn handle_http_client(state: Arc<ProxySharedState>, mut client: TcpStream)
                         .bytes_uploaded
                         .fetch_add(leftover.len() as u64, Ordering::Relaxed);
                 }
-                let (up, down) = copy_bidirectional(&mut client, &mut upstream).await?;
-                state
-                    .counters
-                    .bytes_uploaded
-                    .fetch_add(up, Ordering::Relaxed);
-                state
-                    .counters
-                    .bytes_downloaded
-                    .fetch_add(down, Ordering::Relaxed);
+                relay_bidirectional_counted(&mut client, &mut upstream, &state.counters).await?;
                 return Ok(());
             }
             Err(OutboundError::VpnNotReady) => {
@@ -766,15 +759,7 @@ async fn handle_socks5_client(
             client
                 .write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0])
                 .await?;
-            let (up, down) = copy_bidirectional(&mut client, &mut upstream).await?;
-            state
-                .counters
-                .bytes_uploaded
-                .fetch_add(up, Ordering::Relaxed);
-            state
-                .counters
-                .bytes_downloaded
-                .fetch_add(down, Ordering::Relaxed);
+            relay_bidirectional_counted(&mut client, &mut upstream, &state.counters).await?;
             Ok(())
         }
         Err(OutboundError::VpnNotReady) => {
@@ -799,6 +784,71 @@ async fn handle_socks5_client(
             Ok(())
         }
     }
+}
+
+struct WriteCountingIo<'a, T> {
+    inner: &'a mut T,
+    written_counter: &'a AtomicU64,
+}
+
+impl<T: AsyncRead + Unpin> AsyncRead for WriteCountingIo<'_, T> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut *self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<T: AsyncWrite + Unpin> AsyncWrite for WriteCountingIo<'_, T> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        let poll = std::pin::Pin::new(&mut *self.inner).poll_write(cx, buf);
+        if let std::task::Poll::Ready(Ok(n)) = poll
+            && n > 0
+        {
+            self.written_counter.fetch_add(n as u64, Ordering::Relaxed);
+        }
+        poll
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut *self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut *self.inner).poll_shutdown(cx)
+    }
+}
+
+async fn relay_bidirectional_counted<A, B>(
+    client: &mut A,
+    upstream: &mut B,
+    counters: &ProxyTrafficCounters,
+) -> io::Result<(u64, u64)>
+where
+    A: AsyncRead + AsyncWrite + Unpin,
+    B: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut counted_client = WriteCountingIo {
+        inner: client,
+        written_counter: &counters.bytes_downloaded,
+    };
+    let mut counted_upstream = WriteCountingIo {
+        inner: upstream,
+        written_counter: &counters.bytes_uploaded,
+    };
+    tokio::io::copy_bidirectional(&mut counted_client, &mut counted_upstream).await
 }
 
 // ============================================================================

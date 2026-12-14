@@ -7,12 +7,12 @@ use crate::config::EasyConnectConfig;
 use crate::error::{ControlPlaneError, Error};
 use crate::resource::parse_resources;
 
-use super::client::build_reqwest_client;
+use super::client::build_reqwest_client_for_base_url;
 use super::types::ControlPlaneState;
 
 pub async fn run_control_plane(config: &EasyConnectConfig) -> Result<ControlPlaneState, Error> {
-    let client = build_reqwest_client(config.server_cert_policy())?;
     let base_url = config.control_base_url();
+    let client = build_reqwest_client_for_base_url(config.server_cert_policy(), &base_url).await?;
 
     let login_auth_body = client
         .get(format!("{base_url}/por/login_auth.csp?apiversion=1"))

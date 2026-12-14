@@ -89,9 +89,13 @@ pub fn parse_resource_document(body: &str) -> Result<ResourceDocument, roxmltree
         }
     }
 
-    if let Some(dns) = doc.descendants().find(|n| n.has_tag_name("Dns")) {
+    let mut remote_dns_list: Vec<String> = Vec::new();
+    for dns in doc.descendants().filter(|n| n.has_tag_name("Dns")) {
         if let Some(remote) = dns.attribute("dnsserver") {
-            resources.remote_dns_server = Some(remote.to_string());
+            let trimmed = remote.trim();
+            if !trimmed.is_empty() {
+                remote_dns_list.push(trimmed.to_string());
+            }
         }
         for entry in dns.attribute("data").unwrap_or_default().split(';') {
             let mut parts = entry.splitn(3, ':');
@@ -104,6 +108,9 @@ pub fn parse_resource_document(body: &str) -> Result<ResourceDocument, roxmltree
                 resources.static_dns.insert(host.to_string(), parsed);
             }
         }
+    }
+    if !remote_dns_list.is_empty() {
+        resources.remote_dns_server = Some(remote_dns_list.join(";"));
     }
 
     Ok(resources)
