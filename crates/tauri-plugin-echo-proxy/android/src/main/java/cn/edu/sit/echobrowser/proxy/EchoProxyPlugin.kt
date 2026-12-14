@@ -234,6 +234,21 @@ class EchoProxyPlugin(private val activity: Activity) : Plugin(activity) {
                 super.doUpdateVisitedHistory(view, url, isReload)
                 emitTabStateToChrome(tabId, view, isLoading = view.progress < 100)
             }
+
+            override fun onReceivedError(
+                view: WebView,
+                request: WebResourceRequest,
+                error: android.webkit.WebResourceError
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request.isForMainFrame) {
+                    emitNativeLogToChrome(
+                        "WARN",
+                        "android::webview",
+                        "标签页 $tabId 加载失败 (${error.errorCode}): ${error.description} [${request.url}]"
+                    )
+                }
+            }
         }
 
         wv.webChromeClient = object : WebChromeClient() {
@@ -334,6 +349,19 @@ class EchoProxyPlugin(private val activity: Activity) : Plugin(activity) {
         }
         val script =
             "window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke('echo_tab_create', $payload).catch(function(){});"
+        chromeWebView?.post {
+            chromeWebView?.evaluateJavascript(script, null)
+        }
+    }
+
+    private fun emitNativeLogToChrome(level: String, target: String, message: String) {
+        val payload = JSONObject().apply {
+            put("level", level)
+            put("target", target)
+            put("message", message)
+        }
+        val script =
+            "window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke('echo_client_log', $payload).catch(function(){});"
         chromeWebView?.post {
             chromeWebView?.evaluateJavascript(script, null)
         }

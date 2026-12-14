@@ -1,20 +1,24 @@
+pub mod logging;
 pub mod tabs;
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use echo_core::{BookmarkItem, EchoStatusSnapshot, EchoVpnManager, RoutingMode, VpnUiPhase};
+use logging::{EchoLogStore, LogsSnapshotPayload};
 use serde::Serialize;
 use tabs::{BrowserTabsController, DownloadRecord, TabsStatePayload};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl};
 #[cfg(desktop)]
 use tauri::WindowEvent;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl};
 use tauri_plugin_echo_proxy::{EchoProxyExt, ProxyConfigRequest};
+use tracing::{error, info, warn};
 
 pub struct EchoAppState {
     pub vpn: Arc<EchoVpnManager>,
     pub tabs: Arc<BrowserTabsController>,
-    pub proxy_mechanism: String,
+    pub proxy_mechanism: Arc<RwLock<String>>,
+    pub log_store: Arc<EchoLogStore>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -26,6 +30,7 @@ pub struct BootstrapPayload {
     pub tabs_state: TabsStatePayload,
     pub bookmarks: Vec<BookmarkItem>,
     pub downloads: Vec<DownloadRecord>,
+    pub log_file_path: String,
 }
 
 fn current_platform_name() -> &'static str {
@@ -42,6 +47,20 @@ fn current_platform_name() -> &'static str {
     }
 }
 
+fn default_platform_proxy_mechanism() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "WKWebsiteDataStore.proxyConfigurations (Network.framework SOCKS5)"
+    } else if cfg!(target_os = "windows") {
+        "WebView2 CoreWebView2Environment (--proxy-server HTTP/CONNECT)"
+    } else if cfg!(target_os = "ios") {
+        "iOS 17+ WKWebsiteDataStore.proxyConfigurations (Network.ProxyConfiguration SOCKS5)"
+    } else if cfg!(target_os = "android") {
+        "AndroidX WebKit ProxyController (Local Loopback HTTP/CONNECT)"
+    } else {
+        "Local Loopback WebView Proxy"
+    }
+}
+
 #[tauri::command]
 async fn echo_bootstrap(state: State<'_, EchoAppState>) -> Result<BootstrapPayload, String> {
     let status = state.vpn.status_snapshot().await;
@@ -52,15 +71,22 @@ async fn echo_bootstrap(state: State<'_, EchoAppState>) -> Result<BootstrapPaylo
         .list()
         .map_err(|e| format!("读取书签失败: {e}"))?;
     let downloads = state.tabs.downloads_snapshot();
+    let proxy_mechanism = state
+        .proxy_mechanism
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| default_platform_proxy_mechanism().to_string());
+    let log_file_path = state.log_store.snapshot(None, Some(1)).log_file_path;
 
     Ok(BootstrapPayload {
         platform: current_platform_name(),
         is_mobile: cfg!(mobile),
-        proxy_mechanism: state.proxy_mechanism.clone(),
+        proxy_mechanism,
         status,
         tabs_state,
         bookmarks,
         downloads,
+        log_file_path,
     })
 }
 
@@ -77,6 +103,12 @@ async fn echo_vpn_login(
     remember_password: bool,
     auto_connect: bool,
 ) -> Result<EchoStatusSnapshot, String> {
+    info!(
+        "发起校园 VPN 登录请求: user={}, remember_password={}, auto_connect={}",
+        username.trim(),
+        remember_password,
+        auto_connect
+    );
     state
         .vpn
         .login(username, password, remember_password, auto_connect)
@@ -90,11 +122,13 @@ async fn echo_vpn_submit_captcha(
     captcha_id: String,
     code: String,
 ) -> Result<(), String> {
+    info!("提交图形验证码: captcha_id={}", captcha_id);
     state.vpn.submit_captcha(&captcha_id, code).await
 }
 
 #[tauri::command]
 async fn echo_vpn_reconnect(state: State<'_, EchoAppState>) -> Result<(), String> {
+    info!("用户手动触发 VPN 立即重连");
     state.vpn.reconnect_now()
 }
 
@@ -103,6 +137,7 @@ async fn echo_vpn_logout(
     state: State<'_, EchoAppState>,
     clear_saved: bool,
 ) -> Result<EchoStatusSnapshot, String> {
+    info!("断开校园 VPN 会话 (clear_saved={})", clear_saved);
     state.vpn.logout(clear_saved).await?;
     Ok(state.vpn.status_snapshot().await)
 }
@@ -112,6 +147,7 @@ async fn echo_set_routing_mode(
     state: State<'_, EchoAppState>,
     mode: RoutingMode,
 ) -> Result<EchoStatusSnapshot, String> {
+    info!("切换路由分流模式: {:?}", mode);
     state.vpn.set_routing_mode(mode).await?;
     Ok(state.vpn.status_snapshot().await)
 }
@@ -121,6 +157,7 @@ async fn echo_set_homepage(
     state: State<'_, EchoAppState>,
     homepage: String,
 ) -> Result<String, String> {
+    info!("更新默认主页: {}", homepage);
     state.vpn.set_homepage(homepage).await
 }
 
@@ -130,7 +167,7 @@ async fn echo_tab_create(
     state: State<'_, EchoAppState>,
     url: Option<String>,
 ) -> Result<TabsStatePayload, String> {
-    state.tabs.create_tab(&app, url)
+    state.tabs.create_tab(&app, url).await
 }
 
 #[tauri::command]
@@ -139,7 +176,7 @@ async fn echo_tab_switch(
     state: State<'_, EchoAppState>,
     tab_id: String,
 ) -> Result<TabsStatePayload, String> {
-    state.tabs.switch_tab(&app, &tab_id)
+    state.tabs.switch_tab(&app, &tab_id).await
 }
 
 #[tauri::command]
@@ -148,7 +185,7 @@ async fn echo_tab_close(
     state: State<'_, EchoAppState>,
     tab_id: String,
 ) -> Result<TabsStatePayload, String> {
-    state.tabs.close_tab(&app, &tab_id)
+    state.tabs.close_tab(&app, &tab_id).await
 }
 
 #[tauri::command]
@@ -158,7 +195,7 @@ async fn echo_tab_navigate(
     tab_id: String,
     input: String,
 ) -> Result<TabsStatePayload, String> {
-    state.tabs.navigate_tab(&app, &tab_id, &input)
+    state.tabs.navigate_tab(&app, &tab_id, &input).await
 }
 
 #[tauri::command]
@@ -168,7 +205,7 @@ async fn echo_tab_action(
     tab_id: String,
     action: String,
 ) -> Result<(), String> {
-    state.tabs.tab_action(&app, &tab_id, &action)
+    state.tabs.tab_action(&app, &tab_id, &action).await
 }
 
 #[tauri::command]
@@ -233,29 +270,96 @@ async fn echo_bookmark_remove(
         .map_err(|e| format!("删除书签失败: {e}"))
 }
 
+#[tauri::command]
+async fn echo_get_logs(
+    state: State<'_, EchoAppState>,
+    level: Option<String>,
+    limit: Option<usize>,
+) -> Result<LogsSnapshotPayload, String> {
+    Ok(state.log_store.snapshot(level.as_deref(), limit))
+}
+
+#[tauri::command]
+async fn echo_clear_logs(state: State<'_, EchoAppState>) -> Result<LogsSnapshotPayload, String> {
+    Ok(state.log_store.clear())
+}
+
+#[tauri::command]
+async fn echo_export_diagnostic_report(state: State<'_, EchoAppState>) -> Result<String, String> {
+    let status = state.vpn.status_snapshot().await;
+    let tabs = state.tabs.snapshot();
+    let mechanism = state
+        .proxy_mechanism
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| default_platform_proxy_mechanism().to_string());
+    let summary = format!(
+        "运行平台: {} ({})\n代理机制: {}\n本地代理: HTTP={} | SOCKS5={}\n分流模式: {:?}\nVPN 状态: {:?}\n流量统计: 隧道连接={} 直连连接={} 上行={}B 下行={}B\n打开标签页数: {}",
+        current_platform_name(),
+        std::env::consts::ARCH,
+        mechanism,
+        status.http_proxy_url,
+        status.socks5_proxy_url,
+        status.routing_mode,
+        status.vpn,
+        status.traffic.vpn_connections,
+        status.traffic.direct_connections,
+        status.traffic.bytes_uploaded,
+        status.traffic.bytes_downloaded,
+        tabs.tabs.len()
+    );
+    Ok(state.log_store.export_diagnostic_report(&summary))
+}
+
+#[tauri::command]
+async fn echo_client_log(
+    state: State<'_, EchoAppState>,
+    level: String,
+    target: String,
+    message: String,
+) -> Result<(), String> {
+    state.log_store.record(&level, &target, &message);
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .try_init();
+    let log_store = logging::init_logging_and_panic_hook();
+    let log_store_for_setup = Arc::clone(&log_store);
 
+    // Register `tauri_plugin_echo_proxy` on `Builder` BEFORE `setup` so iOS/Android
+    // plugin registration never performs a blocking `webview.with_webview` channel wait
+    // on the main UI thread during `setup()`.
     let app = tauri::Builder::default()
-        .setup(|app| {
+        .plugin(tauri_plugin_echo_proxy::init())
+        .setup(move |app| {
             let data_dir = app
                 .path()
                 .app_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("EchoBrowser"));
 
-            let vpn = tauri::async_runtime::block_on(EchoVpnManager::start(data_dir))
-                .map_err(std::io::Error::other)?;
+            log_store_for_setup.attach_storage_and_app(&data_dir, app.handle().clone());
+            info!(
+                "EchoBrowser 正在启动: platform={}, arch={}, data_dir={}",
+                current_platform_name(),
+                std::env::consts::ARCH,
+                data_dir.display()
+            );
+
+            let vpn = tauri::async_runtime::block_on(EchoVpnManager::start(&data_dir)).map_err(
+                |err| {
+                    error!("启动内置代理与 VPN 管理器失败: {}", err);
+                    std::io::Error::other(err)
+                },
+            )?;
 
             let http_port = vpn.http_proxy_port();
             let socks5_port = vpn.socks5_proxy_port();
+            info!(
+                "本地分流回环代理就绪: HTTP=127.0.0.1:{}, SOCKS5=127.0.0.1:{}",
+                http_port, socks5_port
+            );
 
-            // Create primary window & UI Chrome WebView before initializing mobile/desktop proxy plugin
             #[cfg(desktop)]
             {
                 let window = tauri::window::WindowBuilder::new(app, "main")
@@ -264,41 +368,62 @@ pub fn run() {
                     .min_inner_size(860.0, 560.0)
                     .build()?;
 
-                let chrome_builder =
-                    tauri::webview::WebviewBuilder::new("chrome", WebviewUrl::App("index.html".into()));
+                let chrome_builder = tauri::webview::WebviewBuilder::new(
+                    "chrome",
+                    WebviewUrl::App("index.html".into()),
+                );
                 window.add_child(
                     chrome_builder,
                     tauri::LogicalPosition::new(0.0, 0.0),
                     tauri::LogicalSize::new(1280.0, 840.0),
                 )?;
+                info!("桌面主窗口与 Chrome UI WebView 创建完成");
             }
 
             #[cfg(mobile)]
             {
-                tauri::WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                    .build()?;
+                tauri::WebviewWindowBuilder::new(
+                    app,
+                    "main",
+                    WebviewUrl::App("index.html".into()),
+                )
+                .build()?;
+                info!("移动端主界面 WebviewWindow 创建完成");
             }
 
-            app.handle().plugin(tauri_plugin_echo_proxy::init())?;
+            let proxy_mechanism = Arc::new(RwLock::new(
+                default_platform_proxy_mechanism().to_string(),
+            ));
 
-            let proxy_cfg_res = app
-                .echo_proxy()
-                .configure_webview_proxy(ProxyConfigRequest {
-                    http_host: "127.0.0.1".to_string(),
-                    http_port,
-                    socks5_host: "127.0.0.1".to_string(),
-                    socks5_port,
-                })
-                .unwrap_or(tauri_plugin_echo_proxy::ProxyConfigResponse {
-                    applied: true,
-                    mechanism: if cfg!(target_os = "ios") {
-                        "iOS 17+ WKWebsiteDataStore.proxyConfigurations (Network.ProxyConfiguration SOCKS5)".to_string()
-                    } else if cfg!(target_os = "android") {
-                        "AndroidX WebKit ProxyController (Local Loopback HTTP/CONNECT)".to_string()
-                    } else {
-                        "Local Loopback WebView Proxy".to_string()
-                    },
-                });
+            // Configure native WebView proxy asynchronously so `setup()` returns immediately
+            // to the iOS UIKit / Android UI runloop without blocking the main thread.
+            let handle_for_proxy = app.handle().clone();
+            let mechanism_for_proxy = Arc::clone(&proxy_mechanism);
+            tauri::async_runtime::spawn(async move {
+                match handle_for_proxy
+                    .echo_proxy()
+                    .configure_webview_proxy(ProxyConfigRequest {
+                        http_host: "127.0.0.1".to_string(),
+                        http_port,
+                        socks5_host: "127.0.0.1".to_string(),
+                        socks5_port,
+                    })
+                    .await
+                {
+                    Ok(res) => {
+                        info!(
+                            "WebView 代理初始化完成: applied={}, mechanism={}",
+                            res.applied, res.mechanism
+                        );
+                        if let Ok(mut guard) = mechanism_for_proxy.write() {
+                            *guard = res.mechanism;
+                        }
+                    }
+                    Err(err) => {
+                        warn!("WebView 代理异步初始化返回告警: {}", err);
+                    }
+                }
+            });
 
             let prefs = vpn.vault().load_preferences().unwrap_or_default();
             let tabs = BrowserTabsController::new(http_port, socks5_port, &prefs.homepage);
@@ -346,7 +471,8 @@ pub fn run() {
             app.manage(EchoAppState {
                 vpn,
                 tabs,
-                proxy_mechanism: proxy_cfg_res.mechanism,
+                proxy_mechanism,
+                log_store: Arc::clone(&log_store_for_setup),
             });
 
             Ok(())
@@ -369,6 +495,10 @@ pub fn run() {
             echo_mobile_sync_tab,
             echo_bookmark_upsert,
             echo_bookmark_remove,
+            echo_get_logs,
+            echo_clear_logs,
+            echo_export_diagnostic_report,
+            echo_client_log,
         ])
         .build(tauri::generate_context!())
         .expect("error while building EchoBrowser");
@@ -377,7 +507,7 @@ pub fn run() {
         if let RunEvent::Exit = event
             && let Some(state) = app_handle.try_state::<EchoAppState>()
         {
-            // Stop auto-reconnect loop and close EasyConnect tunnel cleanly when user exits EchoBrowser
+            info!("EchoBrowser 正在退出，正在关闭 VPN 隧道与自动重连守护");
             tauri::async_runtime::block_on(state.vpn.shutdown());
         }
     });

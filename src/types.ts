@@ -1,5 +1,9 @@
 export type RoutingMode = "smart_split" | "global_vpn";
 
+export type ThemeMode = "system" | "light" | "dark";
+
+export type LogLevelFilter = "ALL" | "ERROR" | "WARN" | "INFO" | "DEBUG";
+
 export type VpnUiPhase =
   | {
       phase: "needs_credentials";
@@ -94,6 +98,22 @@ export interface DownloadRecord {
   started_at_ms: number;
 }
 
+export interface LogEntry {
+  seq: number;
+  timestamp_ms: number;
+  time_text: string;
+  level: string;
+  target: string;
+  message: string;
+}
+
+export interface LogsSnapshotPayload {
+  entries: LogEntry[];
+  log_file_path: string;
+  error_count: number;
+  warn_count: number;
+}
+
 export interface BootstrapPayload {
   platform: "macos" | "windows" | "ios" | "android" | "linux";
   is_mobile: boolean;
@@ -102,4 +122,5 @@ export interface BootstrapPayload {
   tabs_state: TabsStatePayload;
   bookmarks: BookmarkItem[];
   downloads: DownloadRecord[];
+  log_file_path: string;
 }

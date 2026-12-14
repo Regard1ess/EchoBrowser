@@ -15,7 +15,7 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
 pub struct EchoProxy<R: Runtime>(AppHandle<R>);
 
 impl<R: Runtime> EchoProxy<R> {
-    pub fn configure_webview_proxy(
+    pub async fn configure_webview_proxy(
         &self,
         _req: ProxyConfigRequest,
     ) -> Result<ProxyConfigResponse, String> {

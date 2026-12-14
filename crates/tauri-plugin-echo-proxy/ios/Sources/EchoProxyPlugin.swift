@@ -56,7 +56,6 @@ private struct MobileTabStateResult: Encodable {
   let canGoForward: Bool
 }
 
-@available(iOS 17.0, *)
 private final class EchoIosTabEntry: NSObject, WKNavigationDelegate, WKUIDelegate {
   let tabId: String
   let webView: WKWebView
@@ -135,6 +134,14 @@ private final class EchoIosTabEntry: NSObject, WKNavigationDelegate, WKUIDelegat
     didFail navigation: WKNavigation!,
     withError error: Error
   ) {
+    let nsErr = error as NSError
+    if nsErr.code != NSURLErrorCancelled {
+      owner?.emitNativeLogToChrome(
+        level: "WARN",
+        target: "ios::wkwebview",
+        message: "标签页 \(tabId) 加载中断 (\(nsErr.domain) \(nsErr.code)): \(nsErr.localizedDescription)"
+      )
+    }
     notifyStateChanged()
   }
 
@@ -143,7 +150,24 @@ private final class EchoIosTabEntry: NSObject, WKNavigationDelegate, WKUIDelegat
     didFailProvisionalNavigation navigation: WKNavigation!,
     withError error: Error
   ) {
+    let nsErr = error as NSError
+    if nsErr.code != NSURLErrorCancelled {
+      owner?.emitNativeLogToChrome(
+        level: "WARN",
+        target: "ios::wkwebview",
+        message: "标签页 \(tabId) 连接失败 (\(nsErr.domain) \(nsErr.code)): \(nsErr.localizedDescription)"
+      )
+    }
     notifyStateChanged()
+  }
+
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    owner?.emitNativeLogToChrome(
+      level: "WARN",
+      target: "ios::wkwebview",
+      message: "标签页 \(tabId) WebContent 进程被系统回收，正在自动恢复页面"
+    )
+    webView.reload()
   }
 
   func webView(
@@ -159,7 +183,6 @@ private final class EchoIosTabEntry: NSObject, WKNavigationDelegate, WKUIDelegat
   }
 }
 
-@available(iOS 17.0, *)
 @objc(EchoProxyPlugin)
 public final class EchoProxyPlugin: Plugin {
   private static let tabDataStoreIdentifier = UUID(
@@ -172,16 +195,31 @@ public final class EchoProxyPlugin: Plugin {
   private var activeTabId: String?
   private var socks5Host: String = "127.0.0.1"
   private var socks5Port: UInt16 = 0
-  private var topPx: CGFloat = 112.0
+  private var topPx: CGFloat = 104.0
   private var bottomPx: CGFloat = 0.0
   private var overlayOpen: Bool = true
-  private var activeProxyConfiguration: ProxyConfiguration?
+  private var proxyConfigured: Bool = false
+
+  private func runOnMain(_ block: @escaping () -> Void) {
+    if Thread.isMainThread {
+      block()
+    } else {
+      DispatchQueue.main.async(execute: block)
+    }
+  }
 
   @objc public override func load(webview: WKWebView) {
     self.chromeWebView = webview
-    DispatchQueue.main.async { [weak self] in
-      self?.ensureContainerAttached()
-      self?.layoutTabContainer()
+    runOnMain { [weak self] in
+      guard let self = self else { return }
+      self.chromeWebView?.scrollView.contentInsetAdjustmentBehavior = .never
+      self.ensureContainerAttached()
+      self.layoutTabContainer()
+      self.emitNativeLogToChrome(
+        level: "INFO",
+        target: "ios::plugin",
+        message: "iOS EchoProxyPlugin 已挂载主界面 WKWebView"
+      )
     }
   }
 
@@ -200,39 +238,64 @@ public final class EchoProxyPlugin: Plugin {
     return nil
   }
 
-  private func tabWebsiteDataStore() -> WKWebsiteDataStore {
-    let store = WKWebsiteDataStore(forIdentifier: Self.tabDataStoreIdentifier)
-    if let proxy = activeProxyConfiguration {
-      store.proxyConfigurations = [proxy]
+  private func makeTabWebsiteDataStore() -> WKWebsiteDataStore {
+    if #available(iOS 17.0, *) {
+      let store = WKWebsiteDataStore(forIdentifier: Self.tabDataStoreIdentifier)
+      if socks5Port > 0, let nwPort = NWEndpoint.Port(rawValue: socks5Port) {
+        let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(socks5Host), port: nwPort)
+        var proxyConfig = ProxyConfiguration(socksv5Proxy: endpoint)
+        proxyConfig.excludedDomains = ["localhost", "127.0.0.1"]
+        store.proxyConfigurations = [proxyConfig]
+      }
+      return store
     }
-    return store
+    return WKWebsiteDataStore.nonPersistent()
   }
 
   @discardableResult
   private func applySocks5Proxy(host: String, port: UInt16) -> Bool {
-    guard port > 0, let nwPort = NWEndpoint.Port(rawValue: port) else {
+    guard port > 0 else {
       return false
     }
     self.socks5Host = host
     self.socks5Port = port
 
-    let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort)
-    var proxyConfig = ProxyConfiguration(socksv5Proxy: endpoint)
-    proxyConfig.excludedDomains = ["localhost", "127.0.0.1"]
-    self.activeProxyConfiguration = proxyConfig
+    if #available(iOS 17.0, *) {
+      guard let nwPort = NWEndpoint.Port(rawValue: port) else {
+        return false
+      }
+      let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort)
+      var proxyConfig = ProxyConfiguration(socksv5Proxy: endpoint)
+      proxyConfig.excludedDomains = ["localhost", "127.0.0.1"]
 
-    let tabStore = WKWebsiteDataStore(forIdentifier: Self.tabDataStoreIdentifier)
-    tabStore.proxyConfigurations = [proxyConfig]
-    WKWebsiteDataStore.default().proxyConfigurations = [proxyConfig]
+      // Strictly isolate proxyConfigurations to the dedicated tab WKWebsiteDataStore;
+      // leave WKWebsiteDataStore.default() untouched so Tauri's Chrome UI WKWebView
+      // (tauri://localhost and ipc://localhost) is never affected.
+      let tabStore = WKWebsiteDataStore(forIdentifier: Self.tabDataStoreIdentifier)
+      tabStore.proxyConfigurations = [proxyConfig]
 
-    for (_, entry) in tabs {
-      entry.webView.configuration.websiteDataStore.proxyConfigurations = [proxyConfig]
+      for (_, entry) in tabs {
+        entry.webView.configuration.websiteDataStore.proxyConfigurations = [proxyConfig]
+      }
+      self.proxyConfigured = true
+      emitNativeLogToChrome(
+        level: "INFO",
+        target: "ios::proxy",
+        message: "已配置 iOS 17+ WKWebsiteDataStore SOCKS5 代理 (\(host):\(port))"
+      )
+      return true
+    } else {
+      emitNativeLogToChrome(
+        level: "ERROR",
+        target: "ios::proxy",
+        message: "当前 iOS 系统版本低于 17.0，不支持 WKWebsiteDataStore.proxyConfigurations"
+      )
+      return false
     }
-    return true
   }
 
   private func ensureContainerAttached() {
-    guard let hostView = chromeWebView?.superview ?? manager.viewController?.view else {
+    guard let hostView = resolveChromeWebView()?.superview ?? manager.viewController?.view else {
       return
     }
     if let existing = tabContainerView, existing.superview === hostView {
@@ -253,7 +316,7 @@ public final class EchoProxyPlugin: Plugin {
       return
     }
     let bounds = hostView.bounds
-    let topOffset = max(topPx, hostView.safeAreaInsets.top)
+    let topOffset = max(topPx, hostView.safeAreaInsets.top + 44.0)
     let bottomOffset = max(bottomPx, 0.0)
     let height = max(0.0, bounds.height - topOffset - bottomOffset)
     container.frame = CGRect(x: 0.0, y: topOffset, width: bounds.width, height: height)
@@ -274,12 +337,18 @@ public final class EchoProxyPlugin: Plugin {
   @objc public func configureWebviewProxy(_ invoke: Invoke) {
     do {
       let args = try invoke.parseArgs(ProxyConfigArgs.self)
-      DispatchQueue.main.async {
+      runOnMain {
         let ok = self.applySocks5Proxy(host: args.socks5Host, port: args.socks5Port)
+        let mechanism: String
+        if #available(iOS 17.0, *) {
+          mechanism = "iOS 17+ WKWebsiteDataStore.proxyConfigurations (Network.ProxyConfiguration SOCKS5)"
+        } else {
+          mechanism = "iOS <17 (WKWebsiteDataStore.proxyConfigurations unavailable)"
+        }
         invoke.resolve(
           ProxyConfigResult(
             applied: ok,
-            mechanism: "iOS 17+ WKWebsiteDataStore.proxyConfigurations (Network.ProxyConfiguration SOCKS5)"
+            mechanism: mechanism
           )
         )
       }
@@ -291,8 +360,8 @@ public final class EchoProxyPlugin: Plugin {
   @objc public func mobileOpenTab(_ invoke: Invoke) {
     do {
       let args = try invoke.parseArgs(MobileOpenTabArgs.self)
-      DispatchQueue.main.async {
-        if args.socks5Port > 0 && self.activeProxyConfiguration == nil {
+      runOnMain {
+        if args.socks5Port > 0 && !self.proxyConfigured {
           self.applySocks5Proxy(host: "127.0.0.1", port: args.socks5Port)
         }
         self.ensureContainerAttached()
@@ -302,7 +371,7 @@ public final class EchoProxyPlugin: Plugin {
           entry = existing
         } else {
           let config = WKWebViewConfiguration()
-          config.websiteDataStore = self.tabWebsiteDataStore()
+          config.websiteDataStore = self.makeTabWebsiteDataStore()
           config.allowsInlineMediaPlayback = true
           config.preferences.javaScriptCanOpenWindowsAutomatically = true
 
@@ -327,7 +396,7 @@ public final class EchoProxyPlugin: Plugin {
   @objc public func mobileSwitchTab(_ invoke: Invoke) {
     do {
       let args = try invoke.parseArgs(MobileSwitchTabArgs.self)
-      DispatchQueue.main.async {
+      runOnMain {
         self.activeTabId = args.tabId
         self.layoutTabContainer()
         if let entry = self.tabs[args.tabId] {
@@ -352,7 +421,7 @@ public final class EchoProxyPlugin: Plugin {
   @objc public func mobileCloseTab(_ invoke: Invoke) {
     do {
       let args = try invoke.parseArgs(MobileCloseTabArgs.self)
-      DispatchQueue.main.async {
+      runOnMain {
         if let removed = self.tabs.removeValue(forKey: args.tabId) {
           removed.webView.stopLoading()
           removed.webView.navigationDelegate = nil
@@ -373,7 +442,7 @@ public final class EchoProxyPlugin: Plugin {
   @objc public func mobileNavigateTab(_ invoke: Invoke) {
     do {
       let args = try invoke.parseArgs(MobileNavigateTabArgs.self)
-      DispatchQueue.main.async {
+      runOnMain {
         guard let entry = self.tabs[args.tabId] else {
           invoke.reject("Tab not found: \(args.tabId)")
           return
@@ -393,7 +462,7 @@ public final class EchoProxyPlugin: Plugin {
   @objc public func mobileTabAction(_ invoke: Invoke) {
     do {
       let args = try invoke.parseArgs(MobileTabActionArgs.self)
-      DispatchQueue.main.async {
+      runOnMain {
         if let entry = self.tabs[args.tabId] {
           switch args.action {
           case "back":
@@ -420,7 +489,7 @@ public final class EchoProxyPlugin: Plugin {
   @objc public func mobileSetViewport(_ invoke: Invoke) {
     do {
       let args = try invoke.parseArgs(MobileViewportArgs.self)
-      DispatchQueue.main.async {
+      runOnMain {
         self.topPx = CGFloat(max(40.0, args.topPx))
         self.bottomPx = CGFloat(max(0.0, args.bottomPx))
         self.overlayOpen = args.overlayOpen
@@ -456,7 +525,7 @@ public final class EchoProxyPlugin: Plugin {
     }
     let script =
       "window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke('echo_mobile_sync_tab', \(jsonStr)).catch(function(){});"
-    DispatchQueue.main.async { [weak self] in
+    runOnMain { [weak self] in
       self?.resolveChromeWebView()?.evaluateJavaScript(script, completionHandler: nil)
     }
   }
@@ -471,13 +540,31 @@ public final class EchoProxyPlugin: Plugin {
     }
     let script =
       "window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke('echo_tab_create', \(jsonStr)).catch(function(){});"
-    DispatchQueue.main.async { [weak self] in
+    runOnMain { [weak self] in
+      self?.resolveChromeWebView()?.evaluateJavaScript(script, completionHandler: nil)
+    }
+  }
+
+  fileprivate func emitNativeLogToChrome(level: String, target: String, message: String) {
+    let payload: [String: Any] = [
+      "level": level,
+      "target": target,
+      "message": message,
+    ]
+    guard
+      let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: []),
+      let jsonStr = String(data: jsonData, encoding: .utf8)
+    else {
+      return
+    }
+    let script =
+      "window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke('echo_client_log', \(jsonStr)).catch(function(){});"
+    runOnMain { [weak self] in
       self?.resolveChromeWebView()?.evaluateJavaScript(script, completionHandler: nil)
     }
   }
 }
 
-@available(iOS 17.0, *)
 @_cdecl("init_plugin_echo_proxy")
 func initPlugin() -> Plugin {
   return EchoProxyPlugin()

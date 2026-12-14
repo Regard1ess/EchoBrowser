@@ -21,64 +21,76 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
     Ok(EchoProxy(handle))
 }
 
-/// Mobile handle delegating to Swift (`WKWebsiteDataStore.proxyConfigurations` on iOS 17+ using pure WebKit/Network.framework)
-/// and Kotlin (`androidx.webkit.ProxyController` + native `WebView` tabs on Android).
+/// Mobile handle delegating asynchronously to Swift (`WKWebsiteDataStore.proxyConfigurations`
+/// on iOS 17+ using pure WebKit/Network.framework) and Kotlin (`androidx.webkit.ProxyController`
+/// + native `WebView` tabs on Android).
+///
+/// Always uses `run_mobile_plugin_async` (`tokio::sync::oneshot`) rather than synchronous
+/// `run_mobile_plugin` (`std::sync::mpsc::Receiver::recv`) so main-thread / UI dispatches
+/// on iOS and Android can never deadlock.
 pub struct EchoProxy<R: Runtime>(PluginHandle<R>);
 
 impl<R: Runtime> EchoProxy<R> {
-    pub fn configure_webview_proxy(
+    pub async fn configure_webview_proxy(
         &self,
         req: ProxyConfigRequest,
     ) -> Result<ProxyConfigResponse, String> {
         self.0
-            .run_mobile_plugin("configureWebviewProxy", req)
+            .run_mobile_plugin_async("configureWebviewProxy", req)
+            .await
             .map_err(|e| e.to_string())
     }
 
-    pub fn mobile_open_tab(
+    pub async fn mobile_open_tab(
         &self,
         req: MobileOpenTabRequest,
     ) -> Result<MobileTabStateResponse, String> {
         self.0
-            .run_mobile_plugin("mobileOpenTab", req)
+            .run_mobile_plugin_async("mobileOpenTab", req)
+            .await
             .map_err(|e| e.to_string())
     }
 
-    pub fn mobile_switch_tab(
+    pub async fn mobile_switch_tab(
         &self,
         req: MobileSwitchTabRequest,
     ) -> Result<MobileTabStateResponse, String> {
         self.0
-            .run_mobile_plugin("mobileSwitchTab", req)
+            .run_mobile_plugin_async("mobileSwitchTab", req)
+            .await
             .map_err(|e| e.to_string())
     }
 
-    pub fn mobile_close_tab(&self, req: MobileCloseTabRequest) -> Result<(), String> {
+    pub async fn mobile_close_tab(&self, req: MobileCloseTabRequest) -> Result<(), String> {
         self.0
-            .run_mobile_plugin::<serde_json::Value>("mobileCloseTab", req)
+            .run_mobile_plugin_async::<serde_json::Value>("mobileCloseTab", req)
+            .await
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
 
-    pub fn mobile_navigate_tab(
+    pub async fn mobile_navigate_tab(
         &self,
         req: MobileNavigateTabRequest,
     ) -> Result<MobileTabStateResponse, String> {
         self.0
-            .run_mobile_plugin("mobileNavigateTab", req)
+            .run_mobile_plugin_async("mobileNavigateTab", req)
+            .await
             .map_err(|e| e.to_string())
     }
 
-    pub fn mobile_tab_action(&self, req: MobileTabActionRequest) -> Result<(), String> {
+    pub async fn mobile_tab_action(&self, req: MobileTabActionRequest) -> Result<(), String> {
         self.0
-            .run_mobile_plugin::<serde_json::Value>("mobileTabAction", req)
+            .run_mobile_plugin_async::<serde_json::Value>("mobileTabAction", req)
+            .await
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
 
-    pub fn mobile_set_viewport(&self, req: MobileViewportRequest) -> Result<(), String> {
+    pub async fn mobile_set_viewport(&self, req: MobileViewportRequest) -> Result<(), String> {
         self.0
-            .run_mobile_plugin::<serde_json::Value>("mobileSetViewport", req)
+            .run_mobile_plugin_async::<serde_json::Value>("mobileSetViewport", req)
+            .await
             .map(|_| ())
             .map_err(|e| e.to_string())
     }

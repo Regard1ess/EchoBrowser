@@ -8,9 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use echo_core::{BrowserTabSnapshot, normalize_navigation_input};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Runtime};
 #[cfg(desktop)]
 use tauri::Manager;
+use tauri::{AppHandle, Emitter, Runtime};
 #[cfg(desktop)]
 use tauri::{
     LogicalPosition, LogicalSize, Position, Rect, Size, WebviewUrl,
@@ -21,6 +21,7 @@ use tauri_plugin_echo_proxy::{
     EchoProxyExt, MobileCloseTabRequest, MobileNavigateTabRequest, MobileOpenTabRequest,
     MobileSwitchTabRequest, MobileTabActionRequest, MobileViewportRequest,
 };
+use tracing::{info, warn};
 use url::Url;
 
 static TAB_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -81,7 +82,7 @@ impl BrowserTabsController {
                 tabs: vec![first_tab],
                 active_tab_id: first_id,
                 spawned_native_webviews: HashSet::new(),
-                top_px: 112.0,
+                top_px: 88.0,
                 bottom_px: 0.0,
                 overlay_open: true,
                 downloads: Vec::new(),
@@ -117,7 +118,7 @@ impl BrowserTabsController {
         }
     }
 
-    pub fn create_tab<R: Runtime>(
+    pub async fn create_tab<R: Runtime>(
         self: &Arc<Self>,
         app: &AppHandle<R>,
         raw_url: Option<String>,
@@ -145,8 +146,11 @@ impl BrowserTabsController {
             guard.active_tab_id = tab_id.clone();
         }
 
+        info!("新建标签页: id={}, url={}", tab_id, target_url);
+
         if target_url != "echo://newtab" {
-            self.ensure_and_navigate_native_tab(app, &tab_id, &target_url)?;
+            self.ensure_and_navigate_native_tab(app, &tab_id, &target_url)
+                .await?;
         }
         self.sync_layout(app);
         let snap = self.snapshot();
@@ -154,7 +158,7 @@ impl BrowserTabsController {
         Ok(snap)
     }
 
-    pub fn switch_tab<R: Runtime>(
+    pub async fn switch_tab<R: Runtime>(
         self: &Arc<Self>,
         app: &AppHandle<R>,
         tab_id: &str,
@@ -170,14 +174,18 @@ impl BrowserTabsController {
         };
 
         if target_url != "echo://newtab" {
-            self.ensure_and_navigate_native_tab_if_unspawned(app, tab_id, &target_url)?;
+            self.ensure_and_navigate_native_tab_if_unspawned(app, tab_id, &target_url)
+                .await?;
         }
 
         #[cfg(mobile)]
         {
-            let _ = app.echo_proxy().mobile_switch_tab(MobileSwitchTabRequest {
-                tab_id: tab_id.to_string(),
-            });
+            let _ = app
+                .echo_proxy()
+                .mobile_switch_tab(MobileSwitchTabRequest {
+                    tab_id: tab_id.to_string(),
+                })
+                .await;
         }
 
         self.sync_layout(app);
@@ -186,7 +194,7 @@ impl BrowserTabsController {
         Ok(snap)
     }
 
-    pub fn close_tab<R: Runtime>(
+    pub async fn close_tab<R: Runtime>(
         self: &Arc<Self>,
         app: &AppHandle<R>,
         tab_id: &str,
@@ -214,15 +222,20 @@ impl BrowserTabsController {
             spawned
         };
 
+        info!("关闭标签页: id={} (native_spawned={})", tab_id, was_spawned);
+
         if was_spawned {
             #[cfg(desktop)]
             if let Some(wv) = app.get_webview(tab_id) {
                 let _ = wv.close();
             }
             #[cfg(mobile)]
-            let _ = app.echo_proxy().mobile_close_tab(MobileCloseTabRequest {
-                tab_id: tab_id.to_string(),
-            });
+            let _ = app
+                .echo_proxy()
+                .mobile_close_tab(MobileCloseTabRequest {
+                    tab_id: tab_id.to_string(),
+                })
+                .await;
         }
 
         self.sync_layout(app);
@@ -231,7 +244,7 @@ impl BrowserTabsController {
         Ok(snap)
     }
 
-    pub fn navigate_tab<R: Runtime>(
+    pub async fn navigate_tab<R: Runtime>(
         self: &Arc<Self>,
         app: &AppHandle<R>,
         tab_id: &str,
@@ -252,8 +265,16 @@ impl BrowserTabsController {
             }
         }
 
+        info!("标签页导航: id={} -> {}", tab_id, normalized);
+
         if normalized != "echo://newtab" {
-            self.ensure_and_navigate_native_tab(app, tab_id, &normalized)?;
+            if let Err(err) = self
+                .ensure_and_navigate_native_tab(app, tab_id, &normalized)
+                .await
+            {
+                warn!("标签页 {} 导航失败: {}", tab_id, err);
+                return Err(err);
+            }
         }
 
         self.sync_layout(app);
@@ -262,7 +283,7 @@ impl BrowserTabsController {
         Ok(snap)
     }
 
-    pub fn tab_action<R: Runtime>(
+    pub async fn tab_action<R: Runtime>(
         &self,
         app: &AppHandle<R>,
         tab_id: &str,
@@ -287,10 +308,12 @@ impl BrowserTabsController {
 
         #[cfg(mobile)]
         {
-            app.echo_proxy().mobile_tab_action(MobileTabActionRequest {
-                tab_id: tab_id.to_string(),
-                action: action.to_string(),
-            })?;
+            app.echo_proxy()
+                .mobile_tab_action(MobileTabActionRequest {
+                    tab_id: tab_id.to_string(),
+                    action: action.to_string(),
+                })
+                .await?;
         }
         Ok(())
     }
@@ -396,7 +419,7 @@ impl BrowserTabsController {
         let _ = app.emit("echo://tabs-updated", &snap);
     }
 
-    fn ensure_and_navigate_native_tab_if_unspawned<R: Runtime>(
+    async fn ensure_and_navigate_native_tab_if_unspawned<R: Runtime>(
         self: &Arc<Self>,
         app: &AppHandle<R>,
         tab_id: &str,
@@ -409,12 +432,13 @@ impl BrowserTabsController {
             .spawned_native_webviews
             .contains(tab_id);
         if !already {
-            self.ensure_and_navigate_native_tab(app, tab_id, url_str)?;
+            self.ensure_and_navigate_native_tab(app, tab_id, url_str)
+                .await?;
         }
         Ok(())
     }
 
-    fn ensure_and_navigate_native_tab<R: Runtime>(
+    async fn ensure_and_navigate_native_tab<R: Runtime>(
         self: &Arc<Self>,
         app: &AppHandle<R>,
         tab_id: &str,
@@ -434,123 +458,147 @@ impl BrowserTabsController {
 
         #[cfg(desktop)]
         {
-            if already_spawned {
-                if let Some(wv) = app.get_webview(tab_id) {
-                    wv.navigate(parsed_url).map_err(|e| e.to_string())?;
-                    return Ok(());
-                }
-            }
-
-            let window = app
-                .get_window("main")
-                .ok_or_else(|| "主浏览器窗口尚未就绪".to_string())?;
-
-            let proxy_url = self.platform_proxy_url();
-            let ctrl_title = Arc::clone(self);
-            let app_title = app.clone();
-            let id_title = tab_id.to_string();
-
-            let ctrl_load = Arc::clone(self);
-            let app_load = app.clone();
-            let id_load = tab_id.to_string();
-
-            let ctrl_nav = Arc::clone(self);
-            let app_nav = app.clone();
-            let id_nav = tab_id.to_string();
-
-            let ctrl_popup = Arc::clone(self);
-            let app_popup = app.clone();
-
-            let ctrl_dl = Arc::clone(self);
-            let app_dl = app.clone();
-
-            let builder = WebviewBuilder::new(tab_id, WebviewUrl::External(parsed_url))
-                .proxy_url(proxy_url)
-                .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) EchoBrowser/0.1.0 Safari/605.1.15")
-                .on_navigation(move |nav_url| {
-                    let s = nav_url.as_str().to_string();
-                    ctrl_nav.update_tab_metadata(&app_nav, &id_nav, None, Some(s), None);
-                    true
-                })
-                .on_document_title_changed(move |_wv, title| {
-                    ctrl_title.update_tab_metadata(&app_title, &id_title, Some(title), None, None);
-                })
-                .on_page_load(move |_wv, payload| {
-                    let loading = matches!(payload.event(), PageLoadEvent::Started);
-                    let url_s = payload.url().as_str().to_string();
-                    ctrl_load.update_tab_metadata(
-                        &app_load,
-                        &id_load,
-                        None,
-                        Some(url_s),
-                        Some(loading),
-                    );
-                })
-                .on_new_window(move |popup_url, _features| {
-                    let target = popup_url.as_str().to_string();
-                    let ctrl = Arc::clone(&ctrl_popup);
-                    let handle = app_popup.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let _ = ctrl.create_tab(&handle, Some(target));
-                    });
-                    NewWindowResponse::Deny
-                })
-                .on_download(move |_wv, event| {
-                    match event {
-                        DownloadEvent::Requested { url, destination } => {
-                            let dl_dir = app_dl
-                                .path()
-                                .download_dir()
-                                .unwrap_or_else(|_| std::env::temp_dir());
-                            let raw_name = destination
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .filter(|s| !s.is_empty())
-                                .map(ToString::to_string)
-                                .or_else(|| {
-                                    url.path_segments()
-                                        .and_then(|mut segs| segs.next_back())
-                                        .filter(|s| !s.is_empty())
-                                        .map(ToString::to_string)
-                                })
-                                .unwrap_or_else(|| "campus_download.bin".to_string());
-                            let dest_path = unique_download_path(&dl_dir, &raw_name);
-                            *destination = dest_path.clone();
-                            ctrl_dl.record_download_started(&app_dl, url.as_str(), &raw_name, &dest_path);
-                        }
-                        DownloadEvent::Finished { url, path, success } => {
-                            ctrl_dl.record_download_finished(&app_dl, url.as_str(), path.as_ref(), success);
-                        }
-                        _ => {}
-                    }
-                    true
-                });
-
-            let (pos, size) = self.compute_content_bounds(&window);
-            window
-                .add_child(builder, pos, size)
-                .map_err(|e| format!("创建标签页 WebView 失败: {e}"))?;
+            self.spawn_or_navigate_desktop_webview(app, tab_id, parsed_url, already_spawned)?;
         }
 
         #[cfg(mobile)]
         {
             let _ = parsed_url;
-            if already_spawned {
+            let res = if already_spawned {
                 app.echo_proxy()
                     .mobile_navigate_tab(MobileNavigateTabRequest {
                         tab_id: tab_id.to_string(),
                         url: url_str.to_string(),
-                    })?;
+                    })
+                    .await
             } else {
-                app.echo_proxy().mobile_open_tab(MobileOpenTabRequest {
-                    tab_id: tab_id.to_string(),
-                    url: url_str.to_string(),
-                    http_port: self.http_proxy_port,
-                    socks5_port: self.socks5_proxy_port,
-                })?;
+                app.echo_proxy()
+                    .mobile_open_tab(MobileOpenTabRequest {
+                        tab_id: tab_id.to_string(),
+                        url: url_str.to_string(),
+                        http_port: self.http_proxy_port,
+                        socks5_port: self.socks5_proxy_port,
+                    })
+                    .await
+            };
+            if let Err(err) = res {
+                // Roll back spawned marker if initial mobile open failed so retry works cleanly
+                if !already_spawned {
+                    self.inner
+                        .lock()
+                        .unwrap()
+                        .spawned_native_webviews
+                        .remove(tab_id);
+                }
+                return Err(err);
             }
         }
 
+        Ok(())
+    }
+
+    #[cfg(desktop)]
+    fn spawn_or_navigate_desktop_webview<R: Runtime>(
+        self: &Arc<Self>,
+        app: &AppHandle<R>,
+        tab_id: &str,
+        parsed_url: Url,
+        already_spawned: bool,
+    ) -> Result<(), String> {
+        if already_spawned && let Some(wv) = app.get_webview(tab_id) {
+            wv.navigate(parsed_url).map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+
+        let window = app
+            .get_window("main")
+            .ok_or_else(|| "主浏览器窗口尚未就绪".to_string())?;
+
+        let proxy_url = self.platform_proxy_url();
+        let ctrl_title = Arc::clone(self);
+        let app_title = app.clone();
+        let id_title = tab_id.to_string();
+
+        let ctrl_load = Arc::clone(self);
+        let app_load = app.clone();
+        let id_load = tab_id.to_string();
+
+        let ctrl_nav = Arc::clone(self);
+        let app_nav = app.clone();
+        let id_nav = tab_id.to_string();
+
+        let ctrl_popup = Arc::clone(self);
+        let app_popup = app.clone();
+
+        let ctrl_dl = Arc::clone(self);
+        let app_dl = app.clone();
+
+        let builder = WebviewBuilder::new(tab_id, WebviewUrl::External(parsed_url))
+            .proxy_url(proxy_url)
+            .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) EchoBrowser/0.1.0 Safari/605.1.15")
+            .on_navigation(move |nav_url| {
+                let s = nav_url.as_str().to_string();
+                ctrl_nav.update_tab_metadata(&app_nav, &id_nav, None, Some(s), None);
+                true
+            })
+            .on_document_title_changed(move |_wv, title| {
+                ctrl_title.update_tab_metadata(&app_title, &id_title, Some(title), None, None);
+            })
+            .on_page_load(move |_wv, payload| {
+                let loading = matches!(payload.event(), PageLoadEvent::Started);
+                let url_s = payload.url().as_str().to_string();
+                ctrl_load.update_tab_metadata(
+                    &app_load,
+                    &id_load,
+                    None,
+                    Some(url_s),
+                    Some(loading),
+                );
+            })
+            .on_new_window(move |popup_url, _features| {
+                let target = popup_url.as_str().to_string();
+                let ctrl = Arc::clone(&ctrl_popup);
+                let handle = app_popup.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = ctrl.create_tab(&handle, Some(target)).await;
+                });
+                NewWindowResponse::Deny
+            })
+            .on_download(move |_wv, event| {
+                match event {
+                    DownloadEvent::Requested { url, destination } => {
+                        let dl_dir = app_dl
+                            .path()
+                            .download_dir()
+                            .unwrap_or_else(|_| std::env::temp_dir());
+                        let raw_name = destination
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string)
+                            .or_else(|| {
+                                url.path_segments()
+                                    .and_then(|mut segs| segs.next_back())
+                                    .filter(|s| !s.is_empty())
+                                    .map(ToString::to_string)
+                            })
+                            .unwrap_or_else(|| "campus_download.bin".to_string());
+                        let dest_path = unique_download_path(&dl_dir, &raw_name);
+                        *destination = dest_path.clone();
+                        ctrl_dl.record_download_started(&app_dl, url.as_str(), &raw_name, &dest_path);
+                    }
+                    DownloadEvent::Finished { url, path, success } => {
+                        ctrl_dl.record_download_finished(&app_dl, url.as_str(), path.as_ref(), success);
+                    }
+                    _ => {}
+                }
+                true
+            });
+
+        let (pos, size) = self.compute_content_bounds(&window);
+        window
+            .add_child(builder, pos, size)
+            .map_err(|e| format!("创建标签页 WebView 失败: {e}"))?;
         Ok(())
     }
 
@@ -566,7 +614,11 @@ impl BrowserTabsController {
             (
                 guard.active_tab_id.clone(),
                 active_url,
-                guard.spawned_native_webviews.iter().cloned().collect::<Vec<_>>(),
+                guard
+                    .spawned_native_webviews
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>(),
                 guard.top_px,
                 guard.bottom_px,
                 guard.overlay_open,
@@ -611,10 +663,16 @@ impl BrowserTabsController {
         {
             let _ = spawned_ids;
             let _ = active_id;
-            let _ = app.echo_proxy().mobile_set_viewport(MobileViewportRequest {
-                top_px,
-                bottom_px,
-                overlay_open: should_hide_all_native,
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = handle
+                    .echo_proxy()
+                    .mobile_set_viewport(MobileViewportRequest {
+                        top_px,
+                        bottom_px,
+                        overlay_open: should_hide_all_native,
+                    })
+                    .await;
             });
         }
     }
@@ -648,6 +706,7 @@ impl BrowserTabsController {
         file_name: &str,
         dest: &std::path::Path,
     ) {
+        info!("开始下载文件: {} -> {}", file_name, dest.display());
         let list = {
             let mut guard = self.inner.lock().unwrap();
             let id = format!("dl-{}", DOWNLOAD_SEQ.fetch_add(1, Ordering::Relaxed));
@@ -675,6 +734,11 @@ impl BrowserTabsController {
         final_path: Option<&PathBuf>,
         success: bool,
     ) {
+        if success {
+            info!("文件下载完成: {}", url);
+        } else {
+            warn!("文件下载失败: {}", url);
+        }
         let list = {
             let mut guard = self.inner.lock().unwrap();
             if let Some(rec) = guard
@@ -727,5 +791,5 @@ fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+        .unwrap_or_default()
 }
