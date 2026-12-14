@@ -353,6 +353,82 @@ fn is_fixed_vpn_gateway_host(host: &str) -> bool {
         .eq_ignore_ascii_case(FIXED_VPN_HOST)
 }
 
+async fn open_via_session(
+    state: &ProxySharedState,
+    session: &Session,
+    host: &str,
+    port: u16,
+) -> Result<OutboundStream, OutboundError> {
+    match session.plan_tcp_connect((host, port)).await {
+        Ok(RoutePlan::VpnResolved(_)) => {
+            match tokio::time::timeout(
+                UPSTREAM_CONNECT_TIMEOUT,
+                session.connect_tcp((host, port)),
+            )
+            .await
+            {
+                Ok(Ok(vpn_stream)) => {
+                    state
+                        .counters
+                        .vpn_connections
+                        .fetch_add(1, Ordering::Relaxed);
+                    Ok(OutboundStream::Vpn(vpn_stream))
+                }
+                Ok(Err(err)) => {
+                    if session.is_transport_closed()
+                        || matches!(
+                            err,
+                            smelly_connect::Error::Transport(
+                                TransportError::ConnectionClosed
+                                    | TransportError::ConnectTimedOut
+                            )
+                        )
+                    {
+                        state.report_tunnel_anomaly(format!(
+                            "VPN upstream failed for {host}:{port}: {err}"
+                        ));
+                    }
+                    Err(OutboundError::UpstreamFailed(err.to_string()))
+                }
+                Err(_) => {
+                    state.report_tunnel_anomaly(format!(
+                        "VPN upstream connect timed out for {host}:{port}"
+                    ));
+                    Err(OutboundError::TimedOut)
+                }
+            }
+        }
+        Ok(RoutePlan::Direct(addr)) => {
+            let tcp = tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect(addr))
+                .await
+                .map_err(|_| OutboundError::TimedOut)?
+                .map_err(|e| OutboundError::UpstreamFailed(e.to_string()))?;
+            state
+                .counters
+                .direct_connections
+                .fetch_add(1, Ordering::Relaxed);
+            Ok(OutboundStream::Direct(tcp))
+        }
+        Err(smelly_connect::Error::Resolve(_))
+            if state.routing_mode().await == RoutingMode::SmartSplit
+                && !is_likely_sit_campus_host(host) =>
+        {
+            // External IPv6/dual-stack fallback when smart split is enabled
+            let tcp =
+                tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect((host, port)))
+                    .await
+                    .map_err(|_| OutboundError::TimedOut)?
+                    .map_err(|e| OutboundError::UpstreamFailed(e.to_string()))?;
+            state
+                .counters
+                .direct_connections
+                .fetch_add(1, Ordering::Relaxed);
+            Ok(OutboundStream::Direct(tcp))
+        }
+        Err(err) => Err(OutboundError::UpstreamFailed(err.to_string())),
+    }
+}
+
 async fn open_routed_upstream(
     state: &ProxySharedState,
     host: &str,
@@ -372,80 +448,12 @@ async fn open_routed_upstream(
         return Ok(OutboundStream::Direct(tcp));
     }
 
-    if let Some(session) = state.wait_for_session().await {
-        match session.plan_tcp_connect((host, port)).await {
-            Ok(RoutePlan::VpnResolved(_)) => {
-                match tokio::time::timeout(
-                    UPSTREAM_CONNECT_TIMEOUT,
-                    session.connect_tcp((host, port)),
-                )
-                .await
-                {
-                    Ok(Ok(vpn_stream)) => {
-                        state
-                            .counters
-                            .vpn_connections
-                            .fetch_add(1, Ordering::Relaxed);
-                        return Ok(OutboundStream::Vpn(vpn_stream));
-                    }
-                    Ok(Err(err)) => {
-                        if session.is_transport_closed()
-                            || matches!(
-                                err,
-                                smelly_connect::Error::Transport(
-                                    TransportError::ConnectionClosed
-                                        | TransportError::ConnectTimedOut
-                                )
-                            )
-                        {
-                            state.report_tunnel_anomaly(format!(
-                                "VPN upstream failed for {host}:{port}: {err}"
-                            ));
-                        }
-                        return Err(OutboundError::UpstreamFailed(err.to_string()));
-                    }
-                    Err(_) => {
-                        state.report_tunnel_anomaly(format!(
-                            "VPN upstream connect timed out for {host}:{port}"
-                        ));
-                        return Err(OutboundError::TimedOut);
-                    }
-                }
-            }
-            Ok(RoutePlan::Direct(addr)) => {
-                let tcp = tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect(addr))
-                    .await
-                    .map_err(|_| OutboundError::TimedOut)?
-                    .map_err(|e| OutboundError::UpstreamFailed(e.to_string()))?;
-                state
-                    .counters
-                    .direct_connections
-                    .fetch_add(1, Ordering::Relaxed);
-                return Ok(OutboundStream::Direct(tcp));
-            }
-            Err(smelly_connect::Error::Resolve(_))
-                if state.routing_mode().await == RoutingMode::SmartSplit
-                    && !is_likely_sit_campus_host(host) =>
-            {
-                // External IPv6/dual-stack fallback when smart split is enabled
-                let tcp =
-                    tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect((host, port)))
-                        .await
-                        .map_err(|_| OutboundError::TimedOut)?
-                        .map_err(|e| OutboundError::UpstreamFailed(e.to_string()))?;
-                state
-                    .counters
-                    .direct_connections
-                    .fetch_add(1, Ordering::Relaxed);
-                return Ok(OutboundStream::Direct(tcp));
-            }
-            Err(err) => {
-                return Err(OutboundError::UpstreamFailed(err.to_string()));
-            }
-        }
+    if let Some(session) = state.active_session.read().await.clone() {
+        return open_via_session(state, &session, host, port).await;
     }
 
-    // No active VPN session right now: if SmartSplit is active and host is external, allow direct access
+    // No active VPN session right now: external hosts bypass VPN immediately without waiting
+    // on Connecting/Reconnecting transitions, so normal browsing never stalls or white-screens.
     if state.routing_mode().await == RoutingMode::SmartSplit && !is_likely_sit_campus_host(host) {
         let tcp = tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect((host, port)))
             .await
@@ -456,6 +464,10 @@ async fn open_routed_upstream(
             .direct_connections
             .fetch_add(1, Ordering::Relaxed);
         return Ok(OutboundStream::Direct(tcp));
+    }
+
+    if let Some(session) = state.wait_for_session().await {
+        return open_via_session(state, &session, host, port).await;
     }
 
     Err(OutboundError::VpnNotReady)
@@ -1018,4 +1030,32 @@ fn split_host_port(authority: &str, default_port: u16) -> io::Result<(&str, u16)
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty host"));
     }
     Ok((authority, default_port))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn external_host_bypasses_wait_when_vpn_is_reconnecting() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = listener.accept().await;
+        });
+
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let state = ProxySharedState::new(tx, RoutingMode::SmartSplit);
+        state.set_phase(ProxyVpnPhase::Reconnecting);
+
+        // Must connect immediately (< 500ms) instead of waiting 6s RECONNECT_WAIT_GRACE
+        let res = tokio::time::timeout(
+            Duration::from_millis(500),
+            open_routed_upstream(&state, "127.0.0.1", port),
+        )
+        .await;
+
+        assert!(res.is_ok(), "external host must not stall on RECONNECT_WAIT_GRACE");
+        assert!(matches!(res.unwrap(), Ok(OutboundStream::Direct(_))));
+    }
 }
