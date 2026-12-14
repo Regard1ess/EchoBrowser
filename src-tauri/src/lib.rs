@@ -500,11 +500,22 @@ pub fn run() {
 
                 let window = tauri::window::WindowBuilder::from_config(app, &win_cfg)?.build()?;
 
-                let chrome_builder = tauri::webview::WebviewBuilder::new(
+                #[allow(unused_mut)]
+                let mut chrome_builder = tauri::webview::WebviewBuilder::new(
                     "chrome",
                     WebviewUrl::App("index.html".into()),
                 )
                 .transparent(true);
+                #[cfg(target_os = "windows")]
+                {
+                    let chrome_data_dir = app
+                        .path()
+                        .app_local_data_dir()
+                        .unwrap_or_else(|_| std::env::temp_dir().join("EchoBrowser"))
+                        .join("chrome-webview");
+                    let _ = std::fs::create_dir_all(&chrome_data_dir);
+                    chrome_builder = chrome_builder.data_directory(chrome_data_dir);
+                }
                 window.add_child(
                     chrome_builder,
                     tauri::LogicalPosition::new(0.0, 0.0),

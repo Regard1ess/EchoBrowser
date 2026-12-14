@@ -504,7 +504,18 @@ impl BrowserTabsController {
 
         #[cfg(desktop)]
         {
-            self.spawn_or_navigate_desktop_webview(app, tab_id, parsed_url, already_spawned)?;
+            if let Err(err) =
+                self.spawn_or_navigate_desktop_webview(app, tab_id, parsed_url, already_spawned)
+            {
+                if !already_spawned {
+                    self.inner
+                        .lock()
+                        .unwrap()
+                        .spawned_native_webviews
+                        .remove(tab_id);
+                }
+                return Err(err);
+            }
         }
 
         #[cfg(mobile)]
@@ -580,10 +591,25 @@ impl BrowserTabsController {
         let app_dl = app.clone();
 
         #[cfg(not(target_os = "macos"))]
-        let builder = WebviewBuilder::new(tab_id, WebviewUrl::External(parsed_url))
-            .proxy_url(proxy_url)
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) EchoBrowser/0.1.0 Safari/537.36")
-            .initialization_script(
+        let builder = {
+            let mut b = WebviewBuilder::new(tab_id, WebviewUrl::External(parsed_url))
+                .proxy_url(proxy_url)
+                .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) EchoBrowser/0.1.0 Safari/537.36");
+            #[cfg(target_os = "windows")]
+            {
+                // WebView2 rejects creating a proxied environment in the same user_data_folder as
+                // the unproxied `chrome` WebView (`ERROR_INVALID_STATE` / different browser args).
+                // Isolate all proxied tab WebViews into `tabs-webview` so they share cookies/session
+                // with each other without colliding with `chrome`.
+                let tabs_data_dir = app
+                    .path()
+                    .app_local_data_dir()
+                    .unwrap_or_else(|_| std::env::temp_dir().join("EchoBrowser"))
+                    .join("tabs-webview");
+                let _ = std::fs::create_dir_all(&tabs_data_dir);
+                b = b.data_directory(tabs_data_dir);
+            }
+            b.initialization_script(
                 r#"
                 (function() {
                   if (window.__echoShortcutHooked) return;
@@ -606,7 +632,8 @@ impl BrowserTabsController {
                   }, true);
                 })();
                 "#,
-            );
+            )
+        };
 
         #[cfg(target_os = "macos")]
         let builder = WebviewBuilder::new(tab_id, WebviewUrl::External(parsed_url))
