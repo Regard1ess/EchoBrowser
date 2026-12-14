@@ -108,6 +108,7 @@ export class EchoBrowserController {
 
   private lastAnimatedOverlay: ActiveOverlay = null;
   private lastCreatedTabId: string | null = null;
+  private lastRenderedNewTabKey: string | null = null;
 
   private historyKeyword = "";
   private contextMenu: ContextMenuState | null = null;
@@ -929,7 +930,13 @@ export class EchoBrowserController {
         </header>
 
         <main class="content-stage">
-          ${tab.url === "echo://newtab" ? this.renderNewTabDashboard() : ""}
+          ${
+            tab.url === "echo://newtab"
+              ? this.renderNewTabDashboard(
+                  `${tab.id}:newtab` !== this.lastRenderedNewTabKey
+                )
+              : ""
+          }
         </main>
 
         <footer id="mobile-bottom-bar" class="mobile-bottom-bar">
@@ -959,6 +966,8 @@ export class EchoBrowserController {
     `;
 
     this.lastAnimatedOverlay = this.activeOverlay;
+    this.lastRenderedNewTabKey =
+      tab.url === "echo://newtab" ? `${tab.id}:newtab` : null;
 
     this.bindEvents();
 
@@ -1004,11 +1013,11 @@ export class EchoBrowserController {
     }
   }
 
-  private renderNewTabDashboard(): string {
+  private renderNewTabDashboard(animateEnter = false): string {
     const vpn = this.status.vpn;
     const isConnected = vpn.phase === "connected";
     return `
-      <div class="newtab-page">
+      <div class="newtab-page ${animateEnter ? "animate-enter" : ""}">
         <h1 class="ntp-wordmark">EchoBrowser</h1>
         <p class="ntp-subtitle">上海应用技术大学校园内网浏览器</p>
 

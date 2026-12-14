@@ -101,6 +101,13 @@ describe("EchoBrowser Borderless Chrome UI, History, Terminal Hub, IME & Log Scr
       .dispatchEvent(new Event("submit", { cancelable: true }));
     await new Promise((r) => setTimeout(r, 20));
 
+    // Verify opening settings modal over echo://newtab does not re-animate .newtab-page
+    root.querySelector<HTMLButtonElement>("#btn-terminal")?.click();
+    expect(
+      root.querySelector(".newtab-page")?.classList.contains("animate-enter")
+    ).toBe(false);
+    root.querySelector<HTMLButtonElement>("#btn-close-overlay")?.click();
+
     // Navigate to jwxt.sit.edu.cn so history records a campus visit
     root
       .querySelector<HTMLButtonElement>(

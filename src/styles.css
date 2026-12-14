@@ -786,6 +786,9 @@ button {
   display: flex;
   flex-direction: column;
   align-items: center;
+}
+
+.newtab-page.animate-enter {
   animation: paneSlideFade 180ms var(--ease-chrome);
 }
 
