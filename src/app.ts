@@ -6,12 +6,14 @@ import type {
   BrowserTabSnapshot,
   DownloadRecord,
   EchoStatusSnapshot,
+  HistoryItem,
   LogEntry,
   LogLevelFilter,
   LogsSnapshotPayload,
-  RoutingMode,
   TabsStatePayload,
+  TerminalPane,
   ThemeMode,
+  WindowStatePayload,
 } from "./types";
 
 const THEME_STORAGE_KEY = "echo_browser_theme_mode";
@@ -49,25 +51,53 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+function formatHistoryTime(timestampMs: number): string {
+  if (!timestampMs) return "";
+  const d = new Date(timestampMs);
+  const now = new Date();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  if (
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  ) {
+    return `今天 ${hh}:${mm}`;
+  }
+  const mo = String(d.getMonth() + 1).padStart(2, "0");
+  const da = String(d.getDate()).padStart(2, "0");
+  return `${mo}-${da} ${hh}:${mm}`;
+}
+
 type ActiveOverlay =
   | null
   | "login"
-  | "settings"
+  | "terminal"
+  | "more"
   | "downloads"
-  | "logs"
   | "mobile_tabs";
 
 export class EchoBrowserController {
   private root: HTMLElement;
   private platform: BootstrapPayload["platform"] = "macos";
-  private proxyMechanism = "";
+  private isMobile = false;
+  private windowState: WindowStatePayload = {
+    is_maximized: false,
+    is_fullscreen: false,
+  };
   private status!: EchoStatusSnapshot;
   private tabsState!: TabsStatePayload;
   private bookmarks: BookmarkItem[] = [];
+  private history: HistoryItem[] = [];
   private downloads: DownloadRecord[] = [];
 
   private themeMode: ThemeMode = "system";
   private mediaQuery: MediaQueryList | null = null;
+
+  private terminalPane: TerminalPane = "connection";
+  private shouldAnimateTerminalPane = false;
+  private lastAnimatedOverlay: ActiveOverlay = null;
+  private lastCreatedTabId: string | null = null;
 
   private logsSnapshot: LogsSnapshotPayload = {
     entries: [],
@@ -78,6 +108,11 @@ export class EchoBrowserController {
   private logLevelFilter: LogLevelFilter = "ALL";
   private logKeyword = "";
   private logCopyNotice = "";
+  private logScrollTop = 0;
+  private logStickToBottom = true;
+  private logsScrollInitialized = false;
+
+  private historyKeyword = "";
 
   private activeOverlay: ActiveOverlay = null;
   private loginDismissedOnce = false;
@@ -99,9 +134,82 @@ export class EchoBrowserController {
   private lastViewportKey = "";
   private resizeObserver: ResizeObserver | null = null;
 
+  // Guard Chinese/CJK IME composition so input DOM nodes are never recreated or overwritten mid-composition
+  private isImeComposing = false;
+  private pendingRenderAfterComposition = false;
+
   constructor(root: HTMLElement) {
     this.root = root;
     this.initTheme();
+    this.initImeCompositionGuards();
+  }
+
+  private initImeCompositionGuards(): void {
+    this.root.addEventListener(
+      "compositionstart",
+      () => {
+        this.isImeComposing = true;
+      },
+      true
+    );
+
+    this.root.addEventListener(
+      "compositionend",
+      (ev) => {
+        this.isImeComposing = false;
+        const target = ev.target;
+        if (target instanceof HTMLInputElement) {
+          this.syncInputValueAfterComposition(target);
+        }
+        if (this.pendingRenderAfterComposition) {
+          this.pendingRenderAfterComposition = false;
+          this.renderPreservingFocus();
+        }
+      },
+      true
+    );
+
+    // Prevent Enter key during IME candidate confirmation from submitting forms
+    this.root.addEventListener(
+      "keydown",
+      (ev) => {
+        if (
+          ev.key === "Enter" &&
+          (ev.isComposing || ev.keyCode === 229 || this.isImeComposing)
+        ) {
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
+      },
+      true
+    );
+  }
+
+  private syncInputValueAfterComposition(input: HTMLInputElement): void {
+    switch (input.id) {
+      case "omnibox-input":
+        this.omniboxDraft = input.value;
+        break;
+      case "login-username":
+        this.loginForm.username = input.value;
+        break;
+      case "login-password":
+        this.loginForm.password = input.value;
+        break;
+      case "captcha-code-input":
+        this.captchaForm.code = input.value;
+        break;
+      case "log-keyword-input":
+        this.logKeyword = input.value;
+        this.updateLogConsoleDom({ preserveScroll: false });
+        break;
+      case "history-search-input":
+        this.historyKeyword = input.value;
+        this.updateHistoryListDom();
+        break;
+      default:
+        break;
+    }
   }
 
   private initTheme(): void {
@@ -113,13 +221,16 @@ export class EchoBrowserController {
     } catch {
       // ignore storage errors
     }
-    if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    if (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function"
+    ) {
       this.mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
       this.mediaQuery.addEventListener?.("change", () => {
         if (this.themeMode === "system") {
           this.applyResolvedTheme();
           if (this.status) {
-            this.renderPreservingFocus();
+            this.safeRenderPreservingFocus();
           }
         }
       });
@@ -143,7 +254,7 @@ export class EchoBrowserController {
     }
     this.applyResolvedTheme();
     if (this.status) {
-      this.renderPreservingFocus();
+      this.safeRenderPreservingFocus();
     }
   }
 
@@ -155,10 +266,15 @@ export class EchoBrowserController {
   async mount(): Promise<void> {
     const boot = await echoApi.bootstrap();
     this.platform = boot.platform;
-    this.proxyMechanism = boot.proxy_mechanism;
+    this.isMobile = Boolean(boot.is_mobile);
+    this.windowState = boot.window_state ?? {
+      is_maximized: false,
+      is_fullscreen: false,
+    };
     this.status = boot.status;
     this.tabsState = boot.tabs_state;
     this.bookmarks = boot.bookmarks;
+    this.history = boot.history ?? [];
     this.downloads = boot.downloads;
     this.logsSnapshot.log_file_path = boot.log_file_path || "";
 
@@ -169,11 +285,18 @@ export class EchoBrowserController {
 
     this.syncLoginFormFromStatus(true);
     if (this.status.vpn.phase === "needs_credentials") {
-      this.activeOverlay = "login";
+      this.openOverlay("login");
     }
 
     this.render();
     this.setupListeners();
+  }
+
+  private openOverlay(next: ActiveOverlay): void {
+    if (this.activeOverlay !== next) {
+      this.lastAnimatedOverlay = null;
+    }
+    this.activeOverlay = next;
   }
 
   private syncLoginFormFromStatus(initial = false): void {
@@ -191,7 +314,7 @@ export class EchoBrowserController {
         this.loginForm.username = vpn.username;
       }
       this.loginForm.error = vpn.message;
-      this.activeOverlay = "login";
+      this.openOverlay("login");
     }
   }
 
@@ -204,17 +327,25 @@ export class EchoBrowserController {
         nextStatus.vpn.phase === "connected" &&
         this.activeOverlay === "login"
       ) {
-        this.activeOverlay = null;
+        this.openOverlay(null);
         this.loginForm.submitting = false;
         this.loginForm.error = "";
-      } else if (
+        this.safeRenderPreservingFocus();
+        return;
+      }
+
+      if (
         nextStatus.vpn.phase === "auth_failed" &&
         prevPhase !== "auth_failed"
       ) {
         this.loginForm.submitting = false;
         this.loginForm.error = nextStatus.vpn.message;
-        this.activeOverlay = "login";
-      } else if (nextStatus.vpn.phase === "awaiting_captcha") {
+        this.openOverlay("login");
+        this.safeRenderPreservingFocus();
+        return;
+      }
+
+      if (nextStatus.vpn.phase === "awaiting_captcha") {
         if (this.captchaForm.captchaId !== nextStatus.vpn.captcha_id) {
           this.captchaForm = {
             captchaId: nextStatus.vpn.captcha_id,
@@ -222,21 +353,51 @@ export class EchoBrowserController {
             submitting: false,
             error: "",
           };
+          this.safeRenderPreservingFocus();
+          return;
         }
       }
 
-      this.renderPreservingFocus();
+      // If VPN phase is unchanged (e.g. 3s background traffic counter tick), update metrics surgically
+      // without rebuilding DOM, disrupting IME input, or resetting scroll positions!
+      if (prevPhase === nextStatus.vpn.phase) {
+        this.updateStatusMetricsInPlace();
+        return;
+      }
+
+      this.safeRenderPreservingFocus();
     });
 
     void echoApi.onTabsChanged((nextTabs) => {
       this.tabsState = nextTabs;
-      this.omniboxDraft = null;
-      this.renderPreservingFocus();
+      if (!this.isImeComposing) {
+        this.omniboxDraft = null;
+      }
+      this.safeRenderPreservingFocus();
+    });
+
+    void echoApi.onHistoryChanged((items) => {
+      this.history = items;
+      if (this.activeOverlay === "more") {
+        this.updateHistoryListDom();
+      }
     });
 
     void echoApi.onDownloadsChanged((nextDownloads) => {
       this.downloads = nextDownloads;
-      this.renderPreservingFocus();
+      if (this.activeOverlay === "downloads") {
+        this.safeRenderPreservingFocus();
+      }
+    });
+
+    void echoApi.onWindowStateChanged((ws) => {
+      const changed =
+        ws.is_maximized !== this.windowState.is_maximized ||
+        ws.is_fullscreen !== this.windowState.is_fullscreen;
+      this.windowState = ws;
+      if (changed) {
+        this.updateWindowChromeInPlace();
+      }
     });
 
     void echoApi.onLogEntry((entry: LogEntry) => {
@@ -249,18 +410,356 @@ export class EchoBrowserController {
       } else if (entry.level === "WARN") {
         this.logsSnapshot.warn_count += 1;
       }
-      if (this.activeOverlay === "logs" || entry.level === "ERROR") {
-        this.renderPreservingFocus();
+      this.updateErrorBadgesInPlace();
+      if (this.activeOverlay === "terminal" && this.terminalPane === "logs") {
+        this.updateLogConsoleDom({ preserveScroll: true });
       }
     });
 
     window.addEventListener("resize", () => this.syncNativeViewportInset());
   }
 
+  private safeRenderPreservingFocus(): void {
+    if (this.isImeComposing) {
+      this.pendingRenderAfterComposition = true;
+      return;
+    }
+    this.renderPreservingFocus();
+  }
+
+  private updateStatusMetricsInPlace(): void {
+    const pill = this.root.querySelector<HTMLElement>("#btn-vpn-pill");
+    if (pill) {
+      pill.className = `vpn-pill ${this.status.vpn.phase}`;
+      const pillText = pill.querySelector<HTMLElement>(".vpn-pill-text");
+      if (pillText) {
+        pillText.textContent = this.getVpnPillSummary();
+      }
+    }
+
+    const ntpTraffic = this.root.querySelector<HTMLElement>("#ntp-traffic-summary");
+    if (ntpTraffic) {
+      ntpTraffic.textContent = this.formatTrafficSummaryText();
+    }
+
+    const ntpGateway = this.root.querySelector<HTMLElement>("#ntp-gateway-summary");
+    if (ntpGateway) {
+      const vpn = this.status.vpn;
+      ntpGateway.textContent =
+        vpn.phase === "connected"
+          ? `已连接 ${this.status.server_url} (${vpn.client_ip})`
+          : `未连接校园内网（网关 ${this.status.server_url}）`;
+    }
+
+    const termStatus = this.root.querySelector<HTMLElement>(
+      "#terminal-tunnel-status"
+    );
+    if (termStatus) {
+      termStatus.textContent = this.getVpnPillSummary();
+    }
+
+    const termTraffic = this.root.querySelector<HTMLElement>(
+      "#terminal-traffic-summary"
+    );
+    if (termTraffic) {
+      termTraffic.textContent = this.formatTrafficSummaryText();
+    }
+  }
+
+  private updateWindowChromeInPlace(): void {
+    const macSpacer = this.root.querySelector<HTMLElement>(
+      ".macos-traffic-spacer"
+    );
+    if (macSpacer) {
+      macSpacer.classList.toggle("fullscreen", this.windowState.is_fullscreen);
+    }
+    const maxBtn = this.root.querySelector<HTMLButtonElement>("#btn-win-max");
+    if (maxBtn) {
+      maxBtn.title = this.windowState.is_maximized ? "向下还原" : "最大化";
+      maxBtn.setAttribute("aria-label", maxBtn.title);
+      maxBtn.innerHTML = this.windowState.is_maximized
+        ? icons.winRestore
+        : icons.winMaximize;
+    }
+  }
+
+  private updateErrorBadgesInPlace(): void {
+    const errCount = this.logsSnapshot.error_count;
+    const termBtn = this.root.querySelector<HTMLElement>("#btn-terminal");
+    if (termBtn) {
+      const existing = termBtn.querySelector<HTMLElement>(".badge-dot");
+      if (errCount > 0) {
+        const text = errCount > 99 ? "99" : String(errCount);
+        if (existing) {
+          existing.textContent = text;
+        } else {
+          const span = document.createElement("span");
+          span.className = "badge-dot";
+          span.textContent = text;
+          termBtn.appendChild(span);
+        }
+      } else if (existing) {
+        existing.remove();
+      }
+    }
+
+    const paneBadgeWrap = this.root.querySelector<HTMLElement>(
+      "#terminal-logs-tab-btn"
+    );
+    if (paneBadgeWrap) {
+      const existing = paneBadgeWrap.querySelector<HTMLElement>(".pane-badge");
+      if (errCount > 0) {
+        const text = errCount > 99 ? "99" : String(errCount);
+        if (existing) {
+          existing.textContent = text;
+        } else {
+          const span = document.createElement("span");
+          span.className = "pane-badge";
+          span.textContent = text;
+          paneBadgeWrap.appendChild(span);
+        }
+      } else if (existing) {
+        existing.remove();
+      }
+    }
+  }
+
+  private captureCurrentLogScroll(): {
+    scrollTop: number;
+    wasAtBottom: boolean;
+  } {
+    const box = this.root.querySelector<HTMLElement>("#log-console-box");
+    if (box) {
+      const dist = box.scrollHeight - box.scrollTop - box.clientHeight;
+      const wasAtBottom =
+        box.scrollHeight <= box.clientHeight ? this.logStickToBottom : dist <= 24;
+      this.logScrollTop = box.scrollTop;
+      this.logStickToBottom = wasAtBottom;
+    }
+    return {
+      scrollTop: this.logScrollTop,
+      wasAtBottom: this.logStickToBottom,
+    };
+  }
+
+  private restoreLogScroll(
+    box: HTMLElement,
+    saved: { scrollTop: number; wasAtBottom: boolean },
+    preserveExactOnRefresh = false
+  ): void {
+    if (!this.logsScrollInitialized) {
+      box.scrollTop = box.scrollHeight;
+      this.logScrollTop = box.scrollTop;
+      this.logStickToBottom = true;
+      this.logsScrollInitialized = true;
+      return;
+    }
+
+    if (preserveExactOnRefresh) {
+      if (saved.wasAtBottom && saved.scrollTop > 0) {
+        box.scrollTop = box.scrollHeight;
+      } else {
+        box.scrollTop = saved.scrollTop;
+      }
+    } else if (saved.wasAtBottom) {
+      box.scrollTop = box.scrollHeight;
+    } else {
+      box.scrollTop = saved.scrollTop;
+    }
+    this.logScrollTop = box.scrollTop;
+  }
+
+  private getFilteredLogs(): LogEntry[] {
+    const kw = this.logKeyword.trim().toLowerCase();
+    return this.logsSnapshot.entries.filter((e) => {
+      if (this.logLevelFilter === "ERROR" && e.level !== "ERROR") return false;
+      if (
+        this.logLevelFilter === "WARN" &&
+        e.level !== "WARN" &&
+        e.level !== "ERROR"
+      ) {
+        return false;
+      }
+      if (this.logLevelFilter === "INFO" && e.level !== "INFO") return false;
+      if (this.logLevelFilter === "DEBUG" && e.level !== "DEBUG") return false;
+      if (kw) {
+        const hay =
+          `${e.time_text} ${e.level} ${e.target} ${e.message}`.toLowerCase();
+        return hay.includes(kw);
+      }
+      return true;
+    });
+  }
+
+  private renderLogLinesHtml(visibleLogs: LogEntry[]): string {
+    if (visibleLogs.length === 0) {
+      return `<div style="color:var(--text-muted);padding:12px 4px">当前筛选条件下暂无日志记录</div>`;
+    }
+    return visibleLogs
+      .map(
+        (entry) => `
+          <div class="log-line">
+            <span class="log-ts">${escapeHtml(entry.time_text)}</span>
+            <span class="log-lvl ${escapeHtml(entry.level)}">[${escapeHtml(
+          entry.level
+        )}]</span>
+            <span class="log-target">${escapeHtml(entry.target)}</span>
+            <span class="log-msg">${escapeHtml(entry.message)}</span>
+          </div>
+        `
+      )
+      .join("");
+  }
+
+  private updateLogConsoleDom(opts: {
+    preserveScroll: boolean;
+    preserveExactOnRefresh?: boolean;
+  }): void {
+    const box = this.root.querySelector<HTMLElement>("#log-console-box");
+    if (!box) return;
+
+    const saved = this.captureCurrentLogScroll();
+    box.innerHTML = this.renderLogLinesHtml(this.getFilteredLogs());
+
+    // Update filter pill counts & active state without touching #log-keyword-input
+    const counts: Record<LogLevelFilter, string> = {
+      ALL: `全部 (${this.logsSnapshot.entries.length})`,
+      ERROR: `错误 (${this.logsSnapshot.error_count})`,
+      WARN: `警告+ (${
+        this.logsSnapshot.warn_count + this.logsSnapshot.error_count
+      })`,
+      INFO: "信息",
+      DEBUG: "调试",
+    };
+    this.root
+      .querySelectorAll<HTMLButtonElement>("[data-log-level]")
+      .forEach((btn) => {
+        const lv = btn.dataset.logLevel as LogLevelFilter | undefined;
+        if (lv && counts[lv]) {
+          btn.textContent = counts[lv];
+          btn.classList.toggle("active", this.logLevelFilter === lv);
+        }
+      });
+
+    const noticeEl = this.root.querySelector<HTMLElement>("#log-copy-notice");
+    if (noticeEl) {
+      noticeEl.textContent = this.logCopyNotice;
+    }
+
+    if (opts.preserveScroll) {
+      this.restoreLogScroll(box, saved, Boolean(opts.preserveExactOnRefresh));
+    }
+  }
+
   private async refreshLogsFromBackend(): Promise<void> {
+    const saved = this.captureCurrentLogScroll();
     const snap = await echoApi.getLogs("ALL", 800);
     this.logsSnapshot = snap;
-    this.renderPreservingFocus();
+    this.updateErrorBadgesInPlace();
+
+    const box = this.root.querySelector<HTMLElement>("#log-console-box");
+    if (box) {
+      box.innerHTML = this.renderLogLinesHtml(this.getFilteredLogs());
+      this.updateLogFilterButtonsInPlace();
+      this.restoreLogScroll(box, saved, true);
+    } else {
+      this.safeRenderPreservingFocus();
+    }
+  }
+
+  private updateLogFilterButtonsInPlace(): void {
+    const counts: Record<LogLevelFilter, string> = {
+      ALL: `全部 (${this.logsSnapshot.entries.length})`,
+      ERROR: `错误 (${this.logsSnapshot.error_count})`,
+      WARN: `警告+ (${
+        this.logsSnapshot.warn_count + this.logsSnapshot.error_count
+      })`,
+      INFO: "信息",
+      DEBUG: "调试",
+    };
+    this.root
+      .querySelectorAll<HTMLButtonElement>("[data-log-level]")
+      .forEach((btn) => {
+        const lv = btn.dataset.logLevel as LogLevelFilter | undefined;
+        if (lv && counts[lv]) {
+          btn.textContent = counts[lv];
+          btn.classList.toggle("active", this.logLevelFilter === lv);
+        }
+      });
+  }
+
+  private getFilteredHistory(): HistoryItem[] {
+    const kw = this.historyKeyword.trim().toLowerCase();
+    if (!kw) return this.history;
+    return this.history.filter((item) =>
+      `${item.title} ${item.url}`.toLowerCase().includes(kw)
+    );
+  }
+
+  private renderHistoryItemsHtml(): string {
+    const visible = this.getFilteredHistory();
+    if (visible.length === 0) {
+      return `<div class="history-empty">${
+        this.history.length === 0
+          ? "暂无浏览历史记录"
+          : "未找到匹配的历史记录"
+      }</div>`;
+    }
+    return visible
+      .map((item) => {
+        const timeStr = formatHistoryTime(item.visited_at_ms);
+        return `
+          <div class="history-item-row" data-open-history-url="${escapeHtml(
+            item.url
+          )}" title="${escapeHtml(item.url)}">
+            <span class="history-item-icon ${
+              item.campus_intranet ? "campus" : ""
+            }">
+              ${item.campus_intranet ? icons.campus : icons.globe}
+            </span>
+            <div class="history-item-main">
+              <div class="history-item-title">${escapeHtml(
+                item.title || item.url
+              )}</div>
+              <div class="history-item-meta">${
+                timeStr ? `${escapeHtml(timeStr)} · ` : ""
+              }${escapeHtml(item.url)}</div>
+            </div>
+            <button
+              type="button"
+              class="history-remove-btn"
+              data-remove-history="${escapeHtml(item.id)}"
+              title="删除此条记录"
+              aria-label="删除此条记录"
+            >${icons.close}</button>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  private updateHistoryListDom(): void {
+    const listBox = this.root.querySelector<HTMLElement>("#history-list-box");
+    if (!listBox) return;
+    const prevScroll = listBox.scrollTop;
+    listBox.innerHTML = this.renderHistoryItemsHtml();
+    listBox.scrollTop = prevScroll;
+
+    const countEl = this.root.querySelector<HTMLElement>(
+      "#history-count-label"
+    );
+    if (countEl) {
+      countEl.textContent =
+        this.history.length > 0 ? `(${this.history.length})` : "";
+    }
+
+    const clearBtn =
+      this.root.querySelector<HTMLButtonElement>("#btn-history-clear");
+    if (clearBtn) {
+      clearBtn.disabled = this.history.length === 0;
+    }
+
+    this.bindHistoryListEvents(listBox);
   }
 
   private activeTab(): BrowserTabSnapshot {
@@ -285,7 +784,7 @@ export class EchoBrowserController {
     const topEl = this.root.querySelector<HTMLElement>("#browser-top-chrome");
     const bottomEl =
       this.root.querySelector<HTMLElement>("#mobile-bottom-bar");
-    const topPx = topEl ? Math.ceil(topEl.getBoundingClientRect().height) : 84;
+    const topPx = topEl ? Math.ceil(topEl.getBoundingClientRect().height) : 116;
     const bottomRect = bottomEl?.getBoundingClientRect();
     const bottomPx =
       bottomRect && bottomRect.height > 0 ? Math.ceil(bottomRect.height) : 0;
@@ -303,8 +802,14 @@ export class EchoBrowserController {
   }
 
   private renderPreservingFocus(): void {
+    if (this.isImeComposing) {
+      this.pendingRenderAfterComposition = true;
+      return;
+    }
+
     const activeEl = document.activeElement as HTMLInputElement | null;
-    const activeId = activeEl?.id ?? null;
+    const activeId =
+      activeEl && this.root.contains(activeEl) ? activeEl.id || null : null;
     const selStart = activeEl?.selectionStart ?? null;
     const selEnd = activeEl?.selectionEnd ?? null;
 
@@ -332,6 +837,7 @@ export class EchoBrowserController {
   }
 
   render(): void {
+    const savedLogScroll = this.captureCurrentLogScroll();
     const tab = this.activeTab();
     const displayUrl =
       this.omniboxDraft !== null
@@ -342,44 +848,98 @@ export class EchoBrowserController {
     const isCampus = isLikelySitCampusUrl(tab.url);
     const isBookmarked = this.bookmarks.some((b) => b.url === tab.url);
     const vpn = this.status.vpn;
-    const resolvedTheme = this.getResolvedTheme();
     const pillInfo = this.getVpnPillSummary();
+    const isMacDesktop = !this.isMobile && this.platform === "macos";
+    const showWinControls = !this.isMobile && this.platform !== "macos";
 
     const omniboxLeadingHtml =
       tab.url === "echo://newtab"
         ? `<span class="omnibox-leading">${icons.search}</span>`
-        : isCampus || this.status.routing_mode === "global_vpn"
+        : isCampus
         ? `<span class="omnibox-leading campus" title="通过校园网 VPN 隧道访问">${icons.lock}<span>校内</span></span>`
         : `<span class="omnibox-leading" title="公网直连访问">${
             tab.url.startsWith("https://") ? icons.lock : icons.globe
           }</span>`;
 
+    const createdTabId = this.lastCreatedTabId;
+    this.lastCreatedTabId = null;
+
     this.root.innerHTML = `
       <div class="echo-shell">
         <header id="browser-top-chrome" class="top-chrome">
-          <div class="tab-strip" role="tablist">
-            ${this.tabsState.tabs
-              .map((t) => {
-                const active = t.id === this.tabsState.active_tab_id;
-                const campusTab = isLikelySitCampusUrl(t.url);
-                const tabIcon =
-                  t.url === "echo://newtab"
-                    ? icons.globe
-                    : campusTab
-                    ? icons.campus
-                    : icons.globe;
-                return `
-                  <div class="tab-item ${active ? "active" : ""}" data-switch-tab="${escapeHtml(t.id)}" role="tab">
-                    <span class="tab-favicon ${campusTab ? "campus" : ""}">${tabIcon}</span>
-                    <span class="tab-title">${escapeHtml(
-                      t.is_loading ? "正在加载…" : t.title || "新标签页"
-                    )}</span>
-                    <button class="tab-close" data-close-tab="${escapeHtml(t.id)}" title="关闭标签页" aria-label="关闭标签页">${icons.close}</button>
-                  </div>
-                `;
-              })
-              .join("")}
-            <button id="btn-new-tab" class="tab-add-btn" title="新建标签页" aria-label="新建标签页">${icons.plus}</button>
+          <div class="tab-strip-bar ${
+            isMacDesktop ? "platform-macos" : "platform-win"
+          }" data-tauri-drag-region>
+            ${
+              isMacDesktop
+                ? `<div class="macos-traffic-spacer ${
+                    this.windowState.is_fullscreen ? "fullscreen" : ""
+                  }" data-tauri-drag-region aria-hidden="true"></div>`
+                : ""
+            }
+            <div class="tabs-track" data-tauri-drag-region>
+              <div class="tabs-list" role="tablist" data-tauri-drag-region>
+                ${this.tabsState.tabs
+                  .map((t) => {
+                    const active = t.id === this.tabsState.active_tab_id;
+                    const entering = t.id === createdTabId;
+                    const campusTab = isLikelySitCampusUrl(t.url);
+                    const tabIcon =
+                      t.url === "echo://newtab"
+                        ? icons.globe
+                        : campusTab
+                        ? icons.campus
+                        : icons.globe;
+                    return `
+                      <div class="tab-item ${active ? "active" : ""} ${
+                      entering ? "tab-enter" : ""
+                    }" data-switch-tab="${escapeHtml(t.id)}" role="tab" title="${escapeHtml(
+                      t.title || t.url
+                    )}">
+                        <span class="tab-favicon ${
+                          campusTab ? "campus" : ""
+                        }">${tabIcon}</span>
+                        <span class="tab-title">${escapeHtml(
+                          t.is_loading ? "正在加载…" : t.title || "新标签页"
+                        )}</span>
+                        <button class="tab-close" data-close-tab="${escapeHtml(
+                          t.id
+                        )}" title="关闭标签页" aria-label="关闭标签页">${
+                      icons.close
+                    }</button>
+                      </div>
+                    `;
+                  })
+                  .join("")}
+              </div>
+              <button id="btn-new-tab" class="tab-add-btn" title="新建标签页" aria-label="新建标签页">${
+                icons.plus
+              }</button>
+              <div class="tab-drag-spacer" data-tauri-drag-region aria-hidden="true"></div>
+            </div>
+            ${
+              showWinControls
+                ? `
+              <div class="win-caption-controls" role="group" aria-label="窗口控制">
+                <button type="button" id="btn-win-min" class="win-caption-btn" title="最小化" aria-label="最小化">${
+                  icons.winMinimize
+                }</button>
+                <button type="button" id="btn-win-max" class="win-caption-btn" title="${
+                  this.windowState.is_maximized ? "向下还原" : "最大化"
+                }" aria-label="${
+                    this.windowState.is_maximized ? "向下还原" : "最大化"
+                  }">${
+                    this.windowState.is_maximized
+                      ? icons.winRestore
+                      : icons.winMaximize
+                  }</button>
+                <button type="button" id="btn-win-close" class="win-caption-btn win-close" title="关闭窗口" aria-label="关闭窗口">${
+                  icons.winClose
+                }</button>
+              </div>
+            `
+                : ""
+            }
           </div>
 
           <div class="nav-toolbar">
@@ -387,12 +947,16 @@ export class EchoBrowserController {
               !tab.can_go_back && tab.url === "echo://newtab" ? "disabled" : ""
             }>${icons.back}</button>
             <button id="btn-forward" class="nav-icon-btn desktop-only" title="前进" ${
-              !tab.can_go_forward && tab.url === "echo://newtab" ? "disabled" : ""
+              !tab.can_go_forward && tab.url === "echo://newtab"
+                ? "disabled"
+                : ""
             }>${icons.forward}</button>
             <button id="btn-reload" class="nav-icon-btn desktop-only" title="${
               tab.is_loading ? "停止" : "重新加载"
             }">${tab.is_loading ? icons.close : icons.reload}</button>
-            <button id="btn-home" class="nav-icon-btn desktop-only" title="主页">${icons.home}</button>
+            <button id="btn-home" class="nav-icon-btn desktop-only" title="主页">${
+              icons.home
+            }</button>
 
             <form id="omnibox-form" class="omnibox-form">
               ${omniboxLeadingHtml}
@@ -416,18 +980,16 @@ export class EchoBrowserController {
               }
             </form>
 
-            <button id="btn-vpn-pill" class="vpn-pill ${vpn.phase}" title="校园网 VPN 状态（点击管理）">
+            <button id="btn-vpn-pill" class="vpn-pill ${
+              vpn.phase
+            }" title="校园网 VPN 状态（点击管理）">
               <span class="vpn-dot"></span>
               <span class="vpn-pill-text">${escapeHtml(pillInfo)}</span>
             </button>
 
-            <button id="btn-theme-toggle" class="nav-icon-btn" title="切换浅色 / 暗色主题（当前：${
-              resolvedTheme === "dark" ? "暗色" : "浅色"
-            }）">
-              ${resolvedTheme === "dark" ? icons.sun : icons.moon}
-            </button>
-
-            <button id="btn-logs" class="nav-icon-btn" title="运行日志与故障排查">
+            <button id="btn-terminal" class="nav-icon-btn ${
+              this.activeOverlay === "terminal" ? "active" : ""
+            }" title="内网连接管理与运行日志">
               ${icons.terminal}
               ${
                 this.logsSnapshot.error_count > 0
@@ -440,15 +1002,21 @@ export class EchoBrowserController {
               }
             </button>
 
-            <button id="btn-downloads" class="nav-icon-btn desktop-only" title="下载内容">${icons.download}</button>
-            <button id="btn-settings" class="nav-icon-btn" title="设置与连接管理">${icons.moreVertical}</button>
+            <button id="btn-downloads" class="nav-icon-btn desktop-only ${
+              this.activeOverlay === "downloads" ? "active" : ""
+            }" title="下载内容">${icons.download}</button>
+            <button id="btn-more" class="nav-icon-btn ${
+              this.activeOverlay === "more" ? "active" : ""
+            }" title="菜单与历史记录">${icons.moreVertical}</button>
           </div>
 
           <div class="bookmarks-bar">
             ${this.bookmarks
               .map(
                 (bm) => `
-                <button class="bookmark-chip" data-open-url="${escapeHtml(bm.url)}" title="${escapeHtml(bm.url)}">
+                <button class="bookmark-chip" data-open-url="${escapeHtml(
+                  bm.url
+                )}" title="${escapeHtml(bm.url)}">
                   ${bm.campus_intranet ? icons.campus : icons.globe}
                   <span>${escapeHtml(bm.title)}</span>
                 </button>
@@ -463,7 +1031,11 @@ export class EchoBrowserController {
             <div class="reconnect-banner">
               <span class="reconnect-banner-msg">
                 ${icons.alertTriangle}
-                <span>校园网连接中断（${escapeHtml(vpn.last_error)}）— 正在自动重连 https://vpn1.sit.edu.cn（第 ${vpn.attempt} 次${
+                <span>校园网连接中断（${escapeHtml(
+                  vpn.last_error
+                )}）— 正在自动重连 https://vpn1.sit.edu.cn（第 ${
+                  vpn.attempt
+                } 次${
                   vpn.next_retry_in_secs > 0
                     ? `，${vpn.next_retry_in_secs}s 后重试`
                     : ""
@@ -481,23 +1053,39 @@ export class EchoBrowserController {
         </main>
 
         <footer id="mobile-bottom-bar" class="mobile-bottom-bar">
-          <button id="m-btn-back" class="nav-icon-btn" title="后退">${icons.back}</button>
-          <button id="m-btn-forward" class="nav-icon-btn" title="前进">${icons.forward}</button>
-          <button id="m-btn-home" class="nav-icon-btn" title="主页">${icons.home}</button>
+          <button id="m-btn-back" class="nav-icon-btn" title="后退">${
+            icons.back
+          }</button>
+          <button id="m-btn-forward" class="nav-icon-btn" title="前进">${
+            icons.forward
+          }</button>
+          <button id="m-btn-home" class="nav-icon-btn" title="主页">${
+            icons.home
+          }</button>
           <button id="m-btn-tabs" class="nav-icon-btn" title="标签页">
             <span class="mobile-tab-badge">
               ${icons.tabsSquare}
               <span class="mobile-tab-num">${this.tabsState.tabs.length}</span>
             </span>
           </button>
-          <button id="m-btn-reload" class="nav-icon-btn" title="刷新">${icons.reload}</button>
+          <button id="m-btn-reload" class="nav-icon-btn" title="刷新">${
+            icons.reload
+          }</button>
         </footer>
 
         ${this.renderActiveModal()}
       </div>
     `;
 
+    this.lastAnimatedOverlay = this.activeOverlay;
+    this.shouldAnimateTerminalPane = false;
+
     this.bindEvents();
+
+    const logBox = this.root.querySelector<HTMLElement>("#log-console-box");
+    if (logBox) {
+      this.restoreLogScroll(logBox, savedLogScroll, false);
+    }
 
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
@@ -510,6 +1098,14 @@ export class EchoBrowserController {
       this.resizeObserver.observe(topChrome);
     }
     this.syncNativeViewportInset();
+  }
+
+  private formatTrafficSummaryText(): string {
+    return `VPN ${this.status.traffic.vpn_connections} / 直连 ${
+      this.status.traffic.direct_connections
+    } · ↑ ${formatBytes(this.status.traffic.bytes_uploaded)} ↓ ${formatBytes(
+      this.status.traffic.bytes_downloaded
+    )}`;
   }
 
   private getVpnPillSummary(): string {
@@ -539,9 +1135,7 @@ export class EchoBrowserController {
     return `
       <div class="newtab-page">
         <h1 class="ntp-wordmark">EchoBrowser</h1>
-        <p class="ntp-subtitle">
-          上海应用技术大学校园内网浏览器 · 内置智能分流（仅校内走 VPN）
-        </p>
+        <p class="ntp-subtitle">上海应用技术大学校园内网浏览器</p>
 
         <form id="hero-search-form" class="ntp-search">
           ${icons.search}
@@ -557,7 +1151,9 @@ export class EchoBrowserController {
           ${this.bookmarks
             .map(
               (bm) => `
-              <button class="ntp-tile" data-open-url="${escapeHtml(bm.url)}" title="${escapeHtml(bm.url)}">
+              <button class="ntp-tile" data-open-url="${escapeHtml(
+                bm.url
+              )}" title="${escapeHtml(bm.url)}">
                 <span class="ntp-tile-icon">
                   ${bm.campus_intranet ? icons.campus : icons.globe}
                 </span>
@@ -571,18 +1167,16 @@ export class EchoBrowserController {
         <div class="ntp-status-strip">
           <span class="ntp-status-item">
             ${icons.shield}
-            <span>${
+            <span id="ntp-gateway-summary">${
               isConnected
                 ? `已连接 ${this.status.server_url} (${vpn.client_ip})`
                 : `未连接校园内网（网关 ${this.status.server_url}）`
             }</span>
           </span>
           <span class="ntp-status-item">
-            <span>VPN ${this.status.traffic.vpn_connections} / 直连 ${
-      this.status.traffic.direct_connections
-    } · ↑ ${formatBytes(this.status.traffic.bytes_uploaded)} ↓ ${formatBytes(
-      this.status.traffic.bytes_downloaded
-    )}</span>
+            <span id="ntp-traffic-summary">${escapeHtml(
+              this.formatTrafficSummaryText()
+            )}</span>
           </span>
         </div>
       </div>
@@ -590,10 +1184,13 @@ export class EchoBrowserController {
   }
 
   private renderActiveModal(): string {
+    const animateIn = this.activeOverlay !== this.lastAnimatedOverlay;
+    const backdropAnimClass = animateIn ? "animate-in" : "";
+
     if (this.status.vpn.phase === "awaiting_captcha") {
       const cap = this.status.vpn;
       return `
-        <div class="modal-backdrop" id="captcha-modal">
+        <div class="modal-backdrop animate-in" id="captcha-modal">
           <div class="modal-card">
             <div class="modal-header-row">
               <h2 class="modal-title">图形验证码校验</h2>
@@ -604,7 +1201,9 @@ export class EchoBrowserController {
               )}</strong> 输入验证码：
             </p>
             <div class="captcha-preview">
-              <img src="${escapeHtml(cap.image_data_url)}" alt="VPN 图形验证码" />
+              <img src="${escapeHtml(
+                cap.image_data_url
+              )}" alt="VPN 图形验证码" />
             </div>
             ${
               this.captchaForm.error
@@ -629,7 +1228,9 @@ export class EchoBrowserController {
                 <button type="button" id="btn-captcha-cancel" class="secondary-btn">取消</button>
                 <button type="submit" class="primary-btn" ${
                   this.captchaForm.submitting ? "disabled" : ""
-                }>${this.captchaForm.submitting ? "验证中…" : "验证并连接"}</button>
+                }>${
+        this.captchaForm.submitting ? "验证中…" : "验证并连接"
+      }</button>
               </div>
             </form>
           </div>
@@ -644,7 +1245,7 @@ export class EchoBrowserController {
         this.loginForm.username === this.status.vpn.saved_username;
 
       return `
-        <div class="modal-backdrop" id="login-modal">
+        <div class="modal-backdrop ${backdropAnimClass}" id="login-modal">
           <div class="modal-card">
             <div class="modal-header-row">
               <h2 class="modal-title">连接上海应技大校园内网</h2>
@@ -725,7 +1326,7 @@ export class EchoBrowserController {
               <div class="modal-footer-split">
                 <button type="button" id="btn-open-logs-from-modal" class="text-link-btn">
                   ${icons.terminal}
-                  <span>运行日志</span>
+                  <span>终端与日志</span>
                 </button>
                 <div style="display:flex;gap:8px">
                   <button type="button" id="btn-login-skip" class="secondary-btn">暂不连接</button>
@@ -742,121 +1343,9 @@ export class EchoBrowserController {
       `;
     }
 
-    if (this.activeOverlay === "settings") {
+    if (this.activeOverlay === "terminal") {
       const vpn = this.status.vpn;
-      return `
-        <div class="modal-backdrop" id="settings-modal">
-          <div class="modal-card">
-            <div class="modal-header-row">
-              <h2 class="modal-title">设置与连接详情</h2>
-              <button type="button" id="btn-close-overlay" class="nav-icon-btn" title="关闭">${icons.close}</button>
-            </div>
-            <p class="modal-desc">
-              平台：<strong>${escapeHtml(
-                this.platform.toUpperCase()
-              )}</strong> · 代理隔离：<strong>${escapeHtml(
-        this.proxyMechanism
-      )}</strong>
-            </p>
-
-            <div class="fixed-server-box">
-              <span>VPN 服务端（固定）</span>
-              <span class="fixed-server-url">${icons.lock}<span>https://vpn1.sit.edu.cn</span></span>
-            </div>
-
-            <div class="drawer-list">
-              <div class="drawer-row">
-                <span>外观主题</span>
-                <div class="theme-segmented" role="group" aria-label="外观主题">
-                  <button type="button" class="theme-seg-btn ${
-                    this.themeMode === "light" ? "active" : ""
-                  }" data-set-theme="light">${icons.sun}<span>浅色</span></button>
-                  <button type="button" class="theme-seg-btn ${
-                    this.themeMode === "dark" ? "active" : ""
-                  }" data-set-theme="dark">${icons.moon}<span>暗色</span></button>
-                  <button type="button" class="theme-seg-btn ${
-                    this.themeMode === "system" ? "active" : ""
-                  }" data-set-theme="system">${icons.monitor}<span>自动</span></button>
-                </div>
-              </div>
-
-              <div class="drawer-row">
-                <span>当前隧道状态</span>
-                <strong>${escapeHtml(this.getVpnPillSummary())}</strong>
-              </div>
-
-              ${
-                vpn.phase === "connected"
-                  ? `
-                <div class="drawer-row">
-                  <span>已下发内网路由</span>
-                  <span>域名 ${vpn.domain_rules_count} 条 / IP 段 ${vpn.ip_rules_count} 条（重连 ${vpn.reconnect_count} 次）</span>
-                </div>
-              `
-                  : ""
-              }
-
-              <div class="drawer-row">
-                <span>本地回环代理端口</span>
-                <span>HTTP :${this.status.http_proxy_port} / SOCKS5 :${this.status.socks5_proxy_port}</span>
-              </div>
-
-              <div class="drawer-row">
-                <span>流量分流策略</span>
-                <button id="btn-toggle-routing" class="secondary-btn" style="height:28px;padding:0 10px;font-size:12px">
-                  ${
-                    this.status.routing_mode === "smart_split"
-                      ? "仅校内走 VPN（智能分流）"
-                      : "所有流量走 VPN（全局）"
-                  }
-                </button>
-              </div>
-
-              <div class="drawer-row">
-                <span>故障排查与运行日志</span>
-                <button type="button" id="btn-open-logs-from-modal" class="secondary-btn" style="height:28px;padding:0 10px;font-size:12px">
-                  ${icons.terminal}
-                  <span>查看日志 (${this.logsSnapshot.entries.length})</span>
-                </button>
-              </div>
-            </div>
-
-            <div class="modal-actions">
-              <button type="button" id="btn-open-login-panel" class="secondary-btn">账号密码设置</button>
-              ${
-                vpn.phase === "connected" ||
-                vpn.phase === "connecting" ||
-                vpn.phase === "reconnecting"
-                  ? `<button type="button" id="btn-logout-vpn" class="secondary-btn" style="color:var(--status-red)">断开连接</button>`
-                  : ""
-              }
-              <button type="button" id="btn-clear-creds" class="secondary-btn">清除已存密码</button>
-            </div>
-          </div>
-        </div>
-      `;
-    }
-
-    if (this.activeOverlay === "logs") {
-      const kw = this.logKeyword.trim().toLowerCase();
-      const visibleLogs = this.logsSnapshot.entries.filter((e) => {
-        if (this.logLevelFilter === "ERROR" && e.level !== "ERROR") return false;
-        if (
-          this.logLevelFilter === "WARN" &&
-          e.level !== "WARN" &&
-          e.level !== "ERROR"
-        ) {
-          return false;
-        }
-        if (this.logLevelFilter === "INFO" && e.level !== "INFO") return false;
-        if (this.logLevelFilter === "DEBUG" && e.level !== "DEBUG") return false;
-        if (kw) {
-          const hay = `${e.time_text} ${e.level} ${e.target} ${e.message}`.toLowerCase();
-          return hay.includes(kw);
-        }
-        return true;
-      });
-
+      const visibleLogs = this.getFilteredLogs();
       const levels: Array<{ id: LogLevelFilter; label: string }> = [
         { id: "ALL", label: `全部 (${this.logsSnapshot.entries.length})` },
         { id: "ERROR", label: `错误 (${this.logsSnapshot.error_count})` },
@@ -869,90 +1358,239 @@ export class EchoBrowserController {
         { id: "INFO", label: "信息" },
         { id: "DEBUG", label: "调试" },
       ];
+      const paneAnimClass = this.shouldAnimateTerminalPane
+        ? "animate-pane"
+        : "";
 
       return `
-        <div class="modal-backdrop" id="logs-modal">
-          <div class="modal-card wide">
+        <div class="modal-backdrop ${backdropAnimClass}" id="terminal-modal" data-close-backdrop="true">
+          <div class="modal-card ${
+            this.terminalPane === "logs" ? "wide" : ""
+          }">
             <div class="modal-header-row">
-              <h2 class="modal-title">运行日志与故障诊断</h2>
-              <button type="button" id="btn-close-overlay" class="nav-icon-btn" title="关闭">${icons.close}</button>
+              <h2 class="modal-title">内网连接与诊断终端</h2>
+              <button type="button" id="btn-close-overlay" class="nav-icon-btn" title="关闭">${
+                icons.close
+              }</button>
             </div>
-            <p class="modal-desc">
-              实时记录 VPN 握手、自动重连、代理分流及 WebView 状态（敏感凭据已自动脱敏，保留上次会话尾部日志以便排查闪退）。
-            </p>
+
+            <div class="pane-tabs" data-active-pane="${
+              this.terminalPane
+            }" role="tablist">
+              <div class="pane-tabs-indicator" aria-hidden="true"></div>
+              <button
+                type="button"
+                id="terminal-conn-tab-btn"
+                class="pane-tab-btn ${
+                  this.terminalPane === "connection" ? "active" : ""
+                }"
+                data-terminal-pane="connection"
+                role="tab"
+              >
+                ${icons.shield}
+                <span>内网连接</span>
+              </button>
+              <button
+                type="button"
+                id="terminal-logs-tab-btn"
+                class="pane-tab-btn ${
+                  this.terminalPane === "logs" ? "active" : ""
+                }"
+                data-terminal-pane="logs"
+                role="tab"
+              >
+                ${icons.terminal}
+                <span>运行日志</span>
+                ${
+                  this.logsSnapshot.error_count > 0
+                    ? `<span class="pane-badge">${
+                        this.logsSnapshot.error_count > 99
+                          ? "99"
+                          : this.logsSnapshot.error_count
+                      }</span>`
+                    : ""
+                }
+              </button>
+            </div>
 
             ${
-              this.logsSnapshot.log_file_path
-                ? `<div class="log-path-bar selectable-text" title="本地持久化日志文件路径">日志文件：${escapeHtml(
-                    this.logsSnapshot.log_file_path
-                  )}</div>`
-                : ""
-            }
+              this.terminalPane === "connection"
+                ? `
+              <div class="terminal-pane-body ${paneAnimClass}" id="terminal-pane-connection">
+                <div class="fixed-server-box">
+                  <span>VPN 服务端（固定）</span>
+                  <span class="fixed-server-url">${icons.lock}<span>https://vpn1.sit.edu.cn</span></span>
+                </div>
 
-            <div class="logs-toolbar">
-              <div class="log-filter-pills">
-                ${levels
-                  .map(
-                    (lv) => `
-                  <button type="button" class="log-filter-btn ${
-                    this.logLevelFilter === lv.id ? "active" : ""
-                  }" data-log-level="${lv.id}">${escapeHtml(lv.label)}</button>
-                `
-                  )
-                  .join("")}
+                <div class="drawer-list">
+                  <div class="drawer-row">
+                    <span>当前隧道状态</span>
+                    <strong id="terminal-tunnel-status">${escapeHtml(
+                      this.getVpnPillSummary()
+                    )}</strong>
+                  </div>
+
+                  ${
+                    vpn.phase === "connected"
+                      ? `
+                    <div class="drawer-row">
+                      <span>已下发内网路由</span>
+                      <span>域名 ${vpn.domain_rules_count} 条 / IP 段 ${vpn.ip_rules_count} 条（重连 ${vpn.reconnect_count} 次）</span>
+                    </div>
+                  `
+                      : ""
+                  }
+
+                  <div class="drawer-row">
+                    <span>实时会话流量</span>
+                    <span id="terminal-traffic-summary">${escapeHtml(
+                      this.formatTrafficSummaryText()
+                    )}</span>
+                  </div>
+
+                  <div class="drawer-row">
+                    <span>本地回环代理端口</span>
+                    <span>HTTP :${this.status.http_proxy_port} / SOCKS5 :${
+                    this.status.socks5_proxy_port
+                  }</span>
+                  </div>
+                </div>
+
+                <div class="modal-actions">
+                  <button type="button" id="btn-open-login-panel" class="secondary-btn">账号密码设置</button>
+                  ${
+                    vpn.phase === "connected" ||
+                    vpn.phase === "connecting" ||
+                    vpn.phase === "reconnecting"
+                      ? `<button type="button" id="btn-logout-vpn" class="secondary-btn" style="color:var(--status-red)">断开连接</button>`
+                      : ""
+                  }
+                  <button type="button" id="btn-clear-creds" class="secondary-btn">清除已存密码</button>
+                </div>
               </div>
+            `
+                : `
+              <div class="terminal-pane-body ${paneAnimClass}" id="terminal-pane-logs">
+                ${
+                  this.logsSnapshot.log_file_path
+                    ? `<div class="log-path-bar selectable-text" title="本地持久化日志文件路径">日志文件：${escapeHtml(
+                        this.logsSnapshot.log_file_path
+                      )}</div>`
+                    : ""
+                }
+
+                <div class="logs-toolbar">
+                  <div class="log-filter-pills">
+                    ${levels
+                      .map(
+                        (lv) => `
+                      <button type="button" class="log-filter-btn ${
+                        this.logLevelFilter === lv.id ? "active" : ""
+                      }" data-log-level="${lv.id}">${escapeHtml(
+                          lv.label
+                        )}</button>
+                    `
+                      )
+                      .join("")}
+                  </div>
+                  <input
+                    id="log-keyword-input"
+                    class="log-search-input"
+                    type="text"
+                    autocomplete="off"
+                    placeholder="搜索日志关键字…"
+                    value="${escapeHtml(this.logKeyword)}"
+                  />
+                </div>
+
+                <div id="log-console-box" class="log-console-box selectable-text">
+                  ${this.renderLogLinesHtml(visibleLogs)}
+                </div>
+
+                <div class="modal-footer-split">
+                  <span id="log-copy-notice" style="font-size:12px;color:var(--status-green)">${escapeHtml(
+                    this.logCopyNotice
+                  )}</span>
+                  <div style="display:flex;flex-wrap:wrap;gap:8px">
+                    <button type="button" id="btn-logs-refresh" class="secondary-btn">
+                      ${icons.reload}
+                      <span>刷新</span>
+                    </button>
+                    <button type="button" id="btn-logs-clear" class="secondary-btn">
+                      ${icons.trash}
+                      <span>清空</span>
+                    </button>
+                    <button type="button" id="btn-logs-export" class="secondary-btn">
+                      ${icons.download}
+                      <span>导出 .log</span>
+                    </button>
+                    <button type="button" id="btn-logs-copy" class="primary-btn">
+                      ${icons.copy}
+                      <span>复制诊断报告</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            `
+            }
+          </div>
+        </div>
+      `;
+    }
+
+    if (this.activeOverlay === "more") {
+      return `
+        <div class="modal-backdrop popover-backdrop ${backdropAnimClass}" id="more-modal" data-close-backdrop="true">
+          <div class="menu-popover-card" role="dialog" aria-label="菜单与历史记录">
+            <div class="menu-section-row">
+              <span class="menu-section-label">深浅外观</span>
+              <div class="theme-segmented" role="group" aria-label="深浅外观">
+                <button type="button" class="theme-seg-btn ${
+                  this.themeMode === "light" ? "active" : ""
+                }" data-set-theme="light">${icons.sun}<span>浅色</span></button>
+                <button type="button" class="theme-seg-btn ${
+                  this.themeMode === "dark" ? "active" : ""
+                }" data-set-theme="dark">${icons.moon}<span>暗色</span></button>
+                <button type="button" class="theme-seg-btn ${
+                  this.themeMode === "system" ? "active" : ""
+                }" data-set-theme="system">${
+        icons.monitor
+      }<span>自动</span></button>
+              </div>
+            </div>
+
+            <div class="history-header-row">
+              <span class="history-title-group">
+                ${icons.history}
+                <span>历史记录</span>
+                <span id="history-count-label" style="font-weight:400;color:var(--text-muted)">${
+                  this.history.length > 0 ? `(${this.history.length})` : ""
+                }</span>
+              </span>
+              <button
+                type="button"
+                id="btn-history-clear"
+                class="text-link-btn"
+                ${this.history.length === 0 ? "disabled" : ""}
+              >
+                ${icons.trash}
+                <span>清空历史</span>
+              </button>
+            </div>
+
+            <div class="history-search-box">
+              ${icons.search}
               <input
-                id="log-keyword-input"
-                class="log-search-input"
+                id="history-search-input"
                 type="text"
-                placeholder="搜索日志关键字…"
-                value="${escapeHtml(this.logKeyword)}"
+                autocomplete="off"
+                placeholder="搜索历史记录标题或网址…"
+                value="${escapeHtml(this.historyKeyword)}"
               />
             </div>
 
-            <div id="log-console-box" class="log-console-box selectable-text">
-              ${
-                visibleLogs.length === 0
-                  ? `<div style="color:var(--text-muted);padding:12px 4px">当前筛选条件下暂无日志记录</div>`
-                  : visibleLogs
-                      .map(
-                        (entry) => `
-                      <div class="log-line">
-                        <span class="log-ts">${escapeHtml(entry.time_text)}</span>
-                        <span class="log-lvl ${escapeHtml(entry.level)}">[${escapeHtml(
-                          entry.level
-                        )}]</span>
-                        <span class="log-target">${escapeHtml(entry.target)}</span>
-                        <span class="log-msg">${escapeHtml(entry.message)}</span>
-                      </div>
-                    `
-                      )
-                      .join("")
-              }
-            </div>
-
-            <div class="modal-footer-split">
-              <span style="font-size:12px;color:var(--status-green)">${escapeHtml(
-                this.logCopyNotice
-              )}</span>
-              <div style="display:flex;flex-wrap:wrap;gap:8px">
-                <button type="button" id="btn-logs-refresh" class="secondary-btn">
-                  ${icons.reload}
-                  <span>刷新</span>
-                </button>
-                <button type="button" id="btn-logs-clear" class="secondary-btn">
-                  ${icons.trash}
-                  <span>清空</span>
-                </button>
-                <button type="button" id="btn-logs-export" class="secondary-btn">
-                  ${icons.download}
-                  <span>导出 .log</span>
-                </button>
-                <button type="button" id="btn-logs-copy" class="primary-btn">
-                  ${icons.copy}
-                  <span>复制诊断报告</span>
-                </button>
-              </div>
+            <div id="history-list-box" class="history-list-box">
+              ${this.renderHistoryItemsHtml()}
             </div>
           </div>
         </div>
@@ -961,11 +1599,13 @@ export class EchoBrowserController {
 
     if (this.activeOverlay === "downloads") {
       return `
-        <div class="modal-backdrop" id="downloads-modal">
+        <div class="modal-backdrop ${backdropAnimClass}" id="downloads-modal" data-close-backdrop="true">
           <div class="modal-card">
             <div class="modal-header-row">
               <h2 class="modal-title">下载内容</h2>
-              <button type="button" id="btn-close-overlay" class="nav-icon-btn" title="关闭">${icons.close}</button>
+              <button type="button" id="btn-close-overlay" class="nav-icon-btn" title="关闭">${
+                icons.close
+              }</button>
             </div>
             <p class="modal-desc">通过 EchoBrowser 下载的校内课件与文件：</p>
             <div class="drawer-list">
@@ -983,7 +1623,9 @@ export class EchoBrowserController {
                         return `
                         <div class="drawer-row">
                           <div style="overflow:hidden">
-                            <div style="font-weight:500">${escapeHtml(d.file_name)}</div>
+                            <div style="font-weight:500">${escapeHtml(
+                              d.file_name
+                            )}</div>
                             <div style="font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis">${escapeHtml(
                               d.save_path
                             )}</div>
@@ -1002,18 +1644,22 @@ export class EchoBrowserController {
 
     if (this.activeOverlay === "mobile_tabs") {
       return `
-        <div class="modal-backdrop" id="mobile-tabs-modal">
+        <div class="modal-backdrop ${backdropAnimClass}" id="mobile-tabs-modal" data-close-backdrop="true">
           <div class="modal-card">
             <div class="modal-header-row">
               <h2 class="modal-title">标签页 (${this.tabsState.tabs.length})</h2>
-              <button type="button" id="btn-close-overlay" class="nav-icon-btn" title="关闭">${icons.close}</button>
+              <button type="button" id="btn-close-overlay" class="nav-icon-btn" title="关闭">${
+                icons.close
+              }</button>
             </div>
             <p class="modal-desc">切换或新建浏览标签页：</p>
             <div class="drawer-list">
               ${this.tabsState.tabs
                 .map(
                   (t) => `
-                  <div class="drawer-row" data-switch-tab="${escapeHtml(t.id)}">
+                  <div class="drawer-row" data-switch-tab="${escapeHtml(
+                    t.id
+                  )}">
                     <div style="overflow:hidden;flex:1">
                       <div style="font-weight:500">${escapeHtml(
                         t.title || "新标签页"
@@ -1031,7 +1677,9 @@ export class EchoBrowserController {
                 .join("")}
             </div>
             <div class="modal-actions">
-              <button type="button" id="btn-mobile-new-tab" class="primary-btn">${icons.plus}<span>新建标签页</span></button>
+              <button type="button" id="btn-mobile-new-tab" class="primary-btn">${
+                icons.plus
+              }<span>新建标签页</span></button>
             </div>
           </div>
         </div>
@@ -1041,17 +1689,81 @@ export class EchoBrowserController {
     return "";
   }
 
+  private bindHistoryListEvents(container: ParentNode): void {
+    const tab = this.activeTab();
+    container
+      .querySelectorAll<HTMLElement>("[data-open-history-url]")
+      .forEach((row) => {
+        row.addEventListener("click", (ev) => {
+          const target = ev.target as HTMLElement;
+          if (target.closest("[data-remove-history]")) return;
+          const url = row.dataset.openHistoryUrl;
+          if (!url) return;
+          this.openOverlay(null);
+          this.omniboxDraft = null;
+          void echoApi.navigateTab(tab.id, url).then(async (next) => {
+            this.tabsState = next;
+            this.history = await echoApi.listHistory().catch(() => this.history);
+            this.render();
+          });
+        });
+      });
+
+    container
+      .querySelectorAll<HTMLElement>("[data-remove-history]")
+      .forEach((btn) => {
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const id = btn.dataset.removeHistory;
+          if (!id) return;
+          void echoApi.removeHistory(id).then((items) => {
+            this.history = items;
+            this.updateHistoryListDom();
+          });
+        });
+      });
+  }
+
   private bindEvents(): void {
     const tab = this.activeTab();
 
-    // Tab switching & closing
+    // Backdrop click to dismiss popover/modals cleanly
+    this.root
+      .querySelectorAll<HTMLElement>("[data-close-backdrop='true']")
+      .forEach((backdrop) => {
+        backdrop.addEventListener("mousedown", (ev) => {
+          if (ev.target === backdrop) {
+            this.openOverlay(null);
+            this.render();
+          }
+        });
+      });
+
+    // Windows borderless caption controls
+    const bindNav = (selector: string, fn: () => void) =>
+      this.root.querySelector(selector)?.addEventListener("click", fn);
+
+    bindNav("#btn-win-min", () => {
+      void echoApi.windowControl("minimize");
+    });
+    bindNav("#btn-win-max", () => {
+      void echoApi.windowControl("toggle_maximize").then((ws) => {
+        this.windowState = ws;
+        this.updateWindowChromeInPlace();
+      });
+    });
+    bindNav("#btn-win-close", () => {
+      void echoApi.windowControl("close");
+    });
+
+    // Tab switching & closing with smooth animations
     this.root.querySelectorAll<HTMLElement>("[data-switch-tab]").forEach((el) => {
       el.addEventListener("click", (ev) => {
         const target = ev.target as HTMLElement;
         if (target.closest("[data-close-tab]")) return;
         const tabId = el.dataset.switchTab;
         if (tabId) {
-          this.activeOverlay = null;
+          this.openOverlay(null);
           this.omniboxDraft = null;
           void echoApi.switchTab(tabId).then((next) => {
             this.tabsState = next;
@@ -1065,7 +1777,20 @@ export class EchoBrowserController {
       el.addEventListener("click", (ev) => {
         ev.stopPropagation();
         const tabId = el.dataset.closeTab;
-        if (tabId) {
+        if (!tabId) return;
+        const tabItem = el.closest<HTMLElement>(".tab-item");
+        const isJsdom =
+          typeof navigator !== "undefined" &&
+          navigator.userAgent.toLowerCase().includes("jsdom");
+        if (tabItem && this.tabsState.tabs.length > 1 && !isJsdom) {
+          tabItem.classList.add("tab-closing");
+          setTimeout(() => {
+            void echoApi.closeTab(tabId).then((next) => {
+              this.tabsState = next;
+              this.render();
+            });
+          }, 120);
+        } else {
           void echoApi.closeTab(tabId).then((next) => {
             this.tabsState = next;
             this.render();
@@ -1074,27 +1799,22 @@ export class EchoBrowserController {
       });
     });
 
-    this.root.querySelector("#btn-new-tab")?.addEventListener("click", () => {
+    const createTabWithAnim = () => {
       this.omniboxDraft = null;
+      const prevIds = new Set(this.tabsState.tabs.map((t) => t.id));
       void echoApi.createTab().then((next) => {
+        const added = next.tabs.find((t) => !prevIds.has(t.id));
+        this.lastCreatedTabId = added?.id ?? next.active_tab_id;
         this.tabsState = next;
         this.render();
       });
+    };
+
+    bindNav("#btn-new-tab", createTabWithAnim);
+    bindNav("#btn-mobile-new-tab", () => {
+      this.openOverlay(null);
+      createTabWithAnim();
     });
-
-    this.root
-      .querySelector("#btn-mobile-new-tab")
-      ?.addEventListener("click", () => {
-        this.activeOverlay = null;
-        this.omniboxDraft = null;
-        void echoApi.createTab().then((next) => {
-          this.tabsState = next;
-          this.render();
-        });
-      });
-
-    const bindNav = (selector: string, fn: () => void) =>
-      this.root.querySelector(selector)?.addEventListener("click", fn);
 
     bindNav("#btn-back", () => void echoApi.tabAction(tab.id, "back"));
     bindNav("#m-btn-back", () => void echoApi.tabAction(tab.id, "back"));
@@ -1115,18 +1835,11 @@ export class EchoBrowserController {
     bindNav("#btn-home", goHome);
     bindNav("#m-btn-home", goHome);
     bindNav("#m-btn-tabs", () => {
-      this.activeOverlay = "mobile_tabs";
+      this.openOverlay("mobile_tabs");
       this.render();
     });
 
-    // Quick Light/Dark toggle on toolbar
-    bindNav("#btn-theme-toggle", () => {
-      const nextTheme: ThemeMode =
-        this.getResolvedTheme() === "dark" ? "light" : "dark";
-      this.setThemeMode(nextTheme);
-    });
-
-    // Segmented theme buttons in Settings
+    // Segmented theme buttons inside Three-Dots Menu
     this.root
       .querySelectorAll<HTMLElement>("[data-set-theme]")
       .forEach((btn) => {
@@ -1138,38 +1851,43 @@ export class EchoBrowserController {
         });
       });
 
-    // Omnibox
+    // Omnibox (IME-safe: never re-renders while typing)
     const omniboxInput =
       this.root.querySelector<HTMLInputElement>("#omnibox-input");
-    omniboxInput?.addEventListener("input", () => {
+    omniboxInput?.addEventListener("input", (ev) => {
+      if ((ev as InputEvent).isComposing || this.isImeComposing) return;
       this.omniboxDraft = omniboxInput.value;
     });
     this.root
       .querySelector<HTMLFormElement>("#omnibox-form")
       ?.addEventListener("submit", (ev) => {
         ev.preventDefault();
+        if (this.isImeComposing) return;
         const val = omniboxInput?.value.trim() ?? "";
         if (!val) return;
         this.omniboxDraft = null;
         omniboxInput?.blur();
-        void echoApi.navigateTab(tab.id, val).then((next) => {
+        void echoApi.navigateTab(tab.id, val).then(async (next) => {
           this.tabsState = next;
+          this.history = await echoApi.listHistory().catch(() => this.history);
           this.render();
         });
       });
 
-    // Hero search on echo://newtab
+    // Hero search on echo://newtab (IME-safe)
     this.root
       .querySelector<HTMLFormElement>("#hero-search-form")
       ?.addEventListener("submit", (ev) => {
         ev.preventDefault();
+        if (this.isImeComposing) return;
         const input = this.root.querySelector<HTMLInputElement>(
           "#hero-search-input"
         );
         const val = input?.value.trim() ?? "";
         if (!val) return;
-        void echoApi.navigateTab(tab.id, val).then((next) => {
+        void echoApi.navigateTab(tab.id, val).then(async (next) => {
           this.tabsState = next;
+          this.history = await echoApi.listHistory().catch(() => this.history);
           this.render();
         });
       });
@@ -1180,93 +1898,167 @@ export class EchoBrowserController {
         const url = el.dataset.openUrl;
         if (!url) return;
         this.omniboxDraft = null;
-        void echoApi.navigateTab(tab.id, url).then((next) => {
+        void echoApi.navigateTab(tab.id, url).then(async (next) => {
           this.tabsState = next;
+          this.history = await echoApi.listHistory().catch(() => this.history);
           this.render();
         });
       });
     });
 
     // Star / Bookmark toggle
-    this.root
-      .querySelector("#btn-bookmark-toggle")
-      ?.addEventListener("click", () => {
-        if (tab.url === "echo://newtab") return;
-        const exists = this.bookmarks.some((b) => b.url === tab.url);
-        const op = exists
-          ? echoApi.removeBookmark(tab.url)
-          : echoApi.upsertBookmark(tab.title || tab.url, tab.url);
-        void op.then((next) => {
-          this.bookmarks = next;
-          this.render();
-        });
+    bindNav("#btn-bookmark-toggle", () => {
+      if (tab.url === "echo://newtab") return;
+      const exists = this.bookmarks.some((b) => b.url === tab.url);
+      const op = exists
+        ? echoApi.removeBookmark(tab.url)
+        : echoApi.upsertBookmark(tab.title || tab.url, tab.url);
+      void op.then((next) => {
+        this.bookmarks = next;
+        this.render();
       });
+    });
 
-    // VPN pill & drawers
+    // VPN pill -> login or terminal connection pane
     bindNav("#btn-vpn-pill", () => {
       if (
         this.status.vpn.phase === "needs_credentials" ||
         this.status.vpn.phase === "auth_failed"
       ) {
-        this.activeOverlay = "login";
+        this.openOverlay("login");
       } else {
-        this.activeOverlay = "settings";
+        this.terminalPane = "connection";
+        this.openOverlay("terminal");
       }
       this.render();
     });
 
-    bindNav("#btn-settings", () => {
-      this.activeOverlay = "settings";
-      this.render();
-    });
-
-    bindNav("#btn-downloads", () => {
-      this.activeOverlay = "downloads";
-      this.render();
-    });
-
-    const openLogsOverlay = () => {
+    // Terminal toolbar icon -> consolidated VPN connection + diagnostic logs panel
+    const openTerminalOverlay = (pane?: TerminalPane) => {
+      if (pane) {
+        this.terminalPane = pane;
+      }
+      if (this.activeOverlay === "terminal" && !pane) {
+        this.openOverlay(null);
+        this.render();
+        return;
+      }
       this.logCopyNotice = "";
-      this.activeOverlay = "logs";
+      this.openOverlay("terminal");
       this.render();
-      void this.refreshLogsFromBackend().then(() => {
-        const box = this.root.querySelector<HTMLElement>("#log-console-box");
-        if (box) {
-          box.scrollTop = box.scrollHeight;
-        }
-      });
+      if (this.terminalPane === "logs") {
+        void this.refreshLogsFromBackend();
+      }
     };
 
-    bindNav("#btn-logs", openLogsOverlay);
-    bindNav("#btn-open-logs-from-modal", openLogsOverlay);
+    bindNav("#btn-terminal", () => openTerminalOverlay());
+    bindNav("#btn-open-logs-from-modal", () => openTerminalOverlay("logs"));
+
+    // Terminal Hub inner pane switching (Connection <-> Diagnostic Logs)
+    this.root
+      .querySelectorAll<HTMLElement>("[data-terminal-pane]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const pane = btn.dataset.terminalPane as TerminalPane | undefined;
+          if (!pane || pane === this.terminalPane) return;
+          this.terminalPane = pane;
+          this.shouldAnimateTerminalPane = true;
+          this.logCopyNotice = "";
+          this.render();
+          if (pane === "logs") {
+            void this.refreshLogsFromBackend();
+          }
+        });
+      });
+
+    // Three-dots menu button -> Appearance theme + Browsing History
+    bindNav("#btn-more", () => {
+      if (this.activeOverlay === "more") {
+        this.openOverlay(null);
+        this.render();
+        return;
+      }
+      this.openOverlay("more");
+      this.render();
+      void echoApi.listHistory().then((items) => {
+        this.history = items;
+        if (this.activeOverlay === "more") {
+          this.updateHistoryListDom();
+        }
+      });
+    });
+
+    // History bindings inside Three-dots menu
+    const historySearchInput = this.root.querySelector<HTMLInputElement>(
+      "#history-search-input"
+    );
+    historySearchInput?.addEventListener("input", (ev) => {
+      if ((ev as InputEvent).isComposing || this.isImeComposing) return;
+      this.historyKeyword = historySearchInput.value;
+      this.updateHistoryListDom();
+    });
+
+    bindNav("#btn-history-clear", () => {
+      void echoApi.clearHistory().then((items) => {
+        this.history = items;
+        this.updateHistoryListDom();
+      });
+    });
+
+    const historyListBox =
+      this.root.querySelector<HTMLElement>("#history-list-box");
+    if (historyListBox) {
+      this.bindHistoryListEvents(historyListBox);
+    }
+
+    bindNav("#btn-downloads", () => {
+      if (this.activeOverlay === "downloads") {
+        this.openOverlay(null);
+      } else {
+        this.openOverlay("downloads");
+      }
+      this.render();
+    });
 
     bindNav("#btn-reconnect-now", () => {
       void echoApi.reconnectNow();
     });
 
     bindNav("#btn-close-overlay", () => {
-      this.activeOverlay = null;
+      this.openOverlay(null);
       this.render();
     });
 
-    // Diagnostic Logs modal bindings
+    // Diagnostic Logs console bindings (scroll-preserving & IME-safe!)
+    const logConsoleBox =
+      this.root.querySelector<HTMLElement>("#log-console-box");
+    logConsoleBox?.addEventListener("scroll", () => {
+      const dist =
+        logConsoleBox.scrollHeight -
+        logConsoleBox.scrollTop -
+        logConsoleBox.clientHeight;
+      this.logScrollTop = logConsoleBox.scrollTop;
+      this.logStickToBottom = dist <= 24;
+    });
+
     this.root
       .querySelectorAll<HTMLElement>("[data-log-level]")
       .forEach((btn) => {
         btn.addEventListener("click", () => {
           const lv = btn.dataset.logLevel as LogLevelFilter | undefined;
-          if (lv) {
+          if (lv && lv !== this.logLevelFilter) {
             this.logLevelFilter = lv;
-            this.render();
+            this.updateLogConsoleDom({ preserveScroll: false });
           }
         });
       });
 
     const logKwInput =
       this.root.querySelector<HTMLInputElement>("#log-keyword-input");
-    logKwInput?.addEventListener("input", () => {
+    logKwInput?.addEventListener("input", (ev) => {
+      if ((ev as InputEvent).isComposing || this.isImeComposing) return;
       this.logKeyword = logKwInput.value;
-      this.renderPreservingFocus();
+      this.updateLogConsoleDom({ preserveScroll: false });
     });
 
     bindNav("#btn-logs-refresh", () => {
@@ -1277,7 +2069,10 @@ export class EchoBrowserController {
       void echoApi.clearLogs().then((snap) => {
         this.logsSnapshot = snap;
         this.logCopyNotice = "日志已清空";
-        this.render();
+        this.logScrollTop = 0;
+        this.logStickToBottom = true;
+        this.updateErrorBadgesInPlace();
+        this.updateLogConsoleDom({ preserveScroll: true });
       });
     });
 
@@ -1287,9 +2082,14 @@ export class EchoBrowserController {
           await navigator.clipboard.writeText(report);
           this.logCopyNotice = "已复制完整诊断报告到剪贴板";
         } catch {
-          this.logCopyNotice = "剪贴板不可用，请直接长按/选中日志复制或导出文件";
+          this.logCopyNotice =
+            "剪贴板不可用，请直接选中日志复制或导出 .log 文件";
         }
-        this.render();
+        const noticeEl =
+          this.root.querySelector<HTMLElement>("#log-copy-notice");
+        if (noticeEl) {
+          noticeEl.textContent = this.logCopyNotice;
+        }
       });
     });
 
@@ -1305,11 +2105,15 @@ export class EchoBrowserController {
         a.remove();
         setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
         this.logCopyNotice = "已触发诊断日志文件下载";
-        this.render();
+        const noticeEl =
+          this.root.querySelector<HTMLElement>("#log-copy-notice");
+        if (noticeEl) {
+          noticeEl.textContent = this.logCopyNotice;
+        }
       });
     });
 
-    // Login Modal bindings
+    // Login Modal bindings (IME-safe)
     const userField =
       this.root.querySelector<HTMLInputElement>("#login-username");
     const passField =
@@ -1319,10 +2123,12 @@ export class EchoBrowserController {
     const autoField =
       this.root.querySelector<HTMLInputElement>("#login-autoconnect");
 
-    userField?.addEventListener("input", () => {
+    userField?.addEventListener("input", (ev) => {
+      if ((ev as InputEvent).isComposing || this.isImeComposing) return;
       this.loginForm.username = userField.value;
     });
-    passField?.addEventListener("input", () => {
+    passField?.addEventListener("input", (ev) => {
+      if ((ev as InputEvent).isComposing || this.isImeComposing) return;
       this.loginForm.password = passField.value;
     });
     remField?.addEventListener("change", () => {
@@ -1330,7 +2136,12 @@ export class EchoBrowserController {
       if (!remField.checked) {
         this.loginForm.autoConnect = false;
       }
-      this.renderPreservingFocus();
+      if (autoField) {
+        autoField.disabled = !remField.checked;
+        if (!remField.checked) {
+          autoField.checked = false;
+        }
+      }
     });
     autoField?.addEventListener("change", () => {
       this.loginForm.autoConnect = autoField.checked;
@@ -1338,7 +2149,7 @@ export class EchoBrowserController {
 
     bindNav("#btn-login-skip", () => {
       this.loginDismissedOnce = true;
-      this.activeOverlay = null;
+      this.openOverlay(null);
       this.render();
     });
 
@@ -1346,6 +2157,7 @@ export class EchoBrowserController {
       .querySelector<HTMLFormElement>("#vpn-login-form")
       ?.addEventListener("submit", (ev) => {
         ev.preventDefault();
+        if (this.isImeComposing) return;
         this.loginForm.error = "";
         this.loginForm.submitting = true;
         this.render();
@@ -1362,7 +2174,7 @@ export class EchoBrowserController {
             this.status = nextStatus;
             this.loginForm.submitting = false;
             this.loginForm.password = "";
-            this.activeOverlay = null;
+            this.openOverlay(null);
             this.render();
           })
           .catch((err: unknown) => {
@@ -1375,7 +2187,8 @@ export class EchoBrowserController {
     // CAPTCHA Modal bindings
     const capInput =
       this.root.querySelector<HTMLInputElement>("#captcha-code-input");
-    capInput?.addEventListener("input", () => {
+    capInput?.addEventListener("input", (ev) => {
+      if ((ev as InputEvent).isComposing || this.isImeComposing) return;
       this.captchaForm.code = capInput.value;
     });
     bindNav("#btn-captcha-cancel", () => {
@@ -1388,6 +2201,7 @@ export class EchoBrowserController {
       .querySelector<HTMLFormElement>("#captcha-form")
       ?.addEventListener("submit", (ev) => {
         ev.preventDefault();
+        if (this.isImeComposing) return;
         if (this.status.vpn.phase !== "awaiting_captcha") return;
         this.captchaForm.submitting = true;
         this.captchaForm.error = "";
@@ -1402,20 +2216,9 @@ export class EchoBrowserController {
           });
       });
 
-    // Settings Modal actions
-    bindNav("#btn-toggle-routing", () => {
-      const nextMode: RoutingMode =
-        this.status.routing_mode === "smart_split"
-          ? "global_vpn"
-          : "smart_split";
-      void echoApi.setRoutingMode(nextMode).then((next) => {
-        this.status = next;
-        this.render();
-      });
-    });
-
+    // Terminal Connection Pane actions
     bindNav("#btn-open-login-panel", () => {
-      this.activeOverlay = "login";
+      this.openOverlay("login");
       this.render();
     });
 

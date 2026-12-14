@@ -33,6 +33,8 @@ export const icons = {
 
   terminal: `<svg class="svg-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.8" y="3.8" width="14.4" height="12.4" rx="2"/><path d="M6.2 8l2.5 2.2-2.5 2.2"/><path d="M10.4 12.5h3.4"/></svg>`,
 
+  history: `<svg class="svg-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.6 10a6.4 6.4 0 1 0 1.7-4.4"/><path d="M3.4 3.4v2.7h2.7"/><path d="M10 6.4V10l2.5 1.5"/></svg>`,
+
   sun: `<svg class="svg-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.6v1.8"/><path d="M10 15.6v1.8"/><path d="M4.8 4.8l1.3 1.3"/><path d="M13.9 13.9l1.3 1.3"/><path d="M2.6 10h1.8"/><path d="M15.6 10h1.8"/><path d="M4.8 15.2l1.3-1.3"/><path d="M13.9 6.1l1.3-1.3"/></svg>`,
 
   moon: `<svg class="svg-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.6 12.4A6.2 6.2 0 0 1 7.6 4.4a6.3 6.3 0 1 0 8 8z"/></svg>`,
@@ -41,7 +43,7 @@ export const icons = {
 
   moreVertical: `<svg class="svg-icon" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><circle cx="10" cy="4.5" r="1.4"/><circle cx="10" cy="10" r="1.4"/><circle cx="10" cy="15.5" r="1.4"/></svg>`,
 
-  settings: `<svg class="svg-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="2.5"/><path d="M16.2 10a6.2 6.2 0 0 0-.1-1l1.5-1.2-1.4-2.4-1.8.6a6 6 0 0 0-1.7-1l-.3-1.9H9.6l-.3 1.9a6 6 0 0 0-1.7 1l-1.8-.6-1.4 2.4L5.9 9a6.2 6.2 0 0 0 0 2l-1.5 1.2 1.4 2.4 1.8-.6a6 6 0 0 0 1.7 1l.3 1.9h2.8l.3-1.9a6 6 0 0 0 1.7-1l1.8.6 1.4-2.4L16.1 11c.1-.3.1-.7.1-1z"/></svg>`,
+  chevronRight: `<svg class="svg-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 5l5 5-5 5"/></svg>`,
 
   copy: `<svg class="svg-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="7" width="9.5" height="9.5" rx="1.6"/><path d="M4.5 13H4a1.5 1.5 0 0 1-1.5-1.5V4A1.5 1.5 0 0 1 4 2.5h7.5A1.5 1.5 0 0 1 13 4v.5"/></svg>`,
 
@@ -54,4 +56,12 @@ export const icons = {
   clock: `<svg class="svg-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="6.8"/><path d="M10 6.2V10l2.6 1.6"/></svg>`,
 
   tabsSquare: `<svg class="svg-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.2" y="4.2" width="11.6" height="11.6" rx="2.6"/></svg>`,
+
+  winMinimize: `<svg class="svg-icon" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="square" aria-hidden="true"><path d="M1.5 6h9"/></svg>`,
+
+  winMaximize: `<svg class="svg-icon" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.15" aria-hidden="true"><rect x="1.75" y="1.75" width="8.5" height="8.5"/></svg>`,
+
+  winRestore: `<svg class="svg-icon" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1" aria-hidden="true"><rect x="1.6" y="3.4" width="6.8" height="6.8"/><path d="M3.6 3.4V1.8h6.8v6.8H8.4"/></svg>`,
+
+  winClose: `<svg class="svg-icon" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" aria-hidden="true"><path d="M2 2l8 8"/><path d="M10 2l-8 8"/></svg>`,
 } as const;

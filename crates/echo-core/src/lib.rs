@@ -4,8 +4,9 @@ pub mod vault;
 pub mod vpn;
 
 pub use browser::{
-    BookmarkItem, BookmarkStore, BrowserTabSnapshot, default_sit_bookmarks,
-    is_likely_sit_campus_host, is_likely_sit_campus_url, normalize_navigation_input,
+    BookmarkItem, BookmarkStore, BrowserTabSnapshot, HistoryItem, HistoryStore,
+    default_sit_bookmarks, is_likely_sit_campus_host, is_likely_sit_campus_url,
+    normalize_navigation_input,
 };
 pub use proxy::{EchoProxyServer, ProxySharedState, ProxyTrafficSnapshot, ProxyVpnPhase};
 pub use vault::{

@@ -9,6 +9,12 @@ on:
       - "v*"
   pull_request:
   workflow_dispatch:
+    inputs:
+      build_mobile:
+        description: "Also compile iOS 17+ and Android packages"
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   verify-core:
@@ -94,6 +100,7 @@ jobs:
 
   build-ios:
     name: "Phase 2 — Build iOS 17+ (WebKit ProxyConfiguration)"
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_mobile == true }}
     needs: [build-macos, build-windows]
     runs-on: macos-latest
     steps:
@@ -131,6 +138,7 @@ jobs:
 
   build-android:
     name: "Phase 2 — Build Android (.apk / .aab)"
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_mobile == true }}
     needs: [build-macos, build-windows]
     runs-on: ubuntu-latest
     steps:

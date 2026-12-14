@@ -5,10 +5,11 @@ import type {
   BootstrapPayload,
   DownloadRecord,
   EchoStatusSnapshot,
+  HistoryItem,
   LogEntry,
   LogsSnapshotPayload,
-  RoutingMode,
   TabsStatePayload,
+  WindowStatePayload,
 } from "./types";
 
 function isTauriRuntime(): boolean {
@@ -19,6 +20,9 @@ function isTauriRuntime(): boolean {
 }
 
 let mockLogSeq = 1;
+let mockTabSeq = 2;
+let mockHistSeq = 1;
+
 const fallbackMockLogs: LogEntry[] = [
   {
     seq: mockLogSeq++,
@@ -30,81 +34,98 @@ const fallbackMockLogs: LogEntry[] = [
   },
 ];
 
-// Fallback mock state used strictly in Vitest / standalone browser preview
-const fallbackMockState: BootstrapPayload = {
-  platform: "macos",
-  is_mobile: false,
-  proxy_mechanism: "WKWebsiteDataStore.proxyConfigurations (SOCKS5)",
-  log_file_path: "/tmp/EchoBrowser/logs/echobrowser.log",
-  status: {
-    server_url: "https://vpn1.sit.edu.cn",
-    http_proxy_url: "http://127.0.0.1:18080",
-    socks5_proxy_url: "socks5://127.0.0.1:11080",
-    http_proxy_port: 18080,
-    socks5_proxy_port: 11080,
-    routing_mode: "smart_split",
-    homepage: "echo://newtab",
-    vpn: {
-      phase: "needs_credentials",
-      saved_username: "",
-      has_saved_password: false,
-      remember_password: true,
-      auto_connect: false,
+function createInitialMockState(): BootstrapPayload {
+  return {
+    platform: "macos",
+    is_mobile: false,
+    proxy_mechanism: "WKWebsiteDataStore.proxyConfigurations (SOCKS5)",
+    log_file_path: "/tmp/EchoBrowser/logs/echobrowser.log",
+    window_state: {
+      is_maximized: false,
+      is_fullscreen: false,
     },
-    traffic: {
-      vpn_connections: 0,
-      direct_connections: 0,
-      bytes_uploaded: 0,
-      bytes_downloaded: 0,
+    status: {
+      server_url: "https://vpn1.sit.edu.cn",
+      http_proxy_url: "http://127.0.0.1:18080",
+      socks5_proxy_url: "socks5://127.0.0.1:11080",
+      http_proxy_port: 18080,
+      socks5_proxy_port: 11080,
+      routing_mode: "smart_split",
+      homepage: "echo://newtab",
+      vpn: {
+        phase: "needs_credentials",
+        saved_username: "",
+        has_saved_password: false,
+        remember_password: true,
+        auto_connect: false,
+      },
+      traffic: {
+        vpn_connections: 0,
+        direct_connections: 0,
+        bytes_uploaded: 0,
+        bytes_downloaded: 0,
+      },
     },
-  },
-  tabs_state: {
-    active_tab_id: "tab-1",
-    tabs: [
+    tabs_state: {
+      active_tab_id: "tab-1",
+      tabs: [
+        {
+          id: "tab-1",
+          title: "新标签页",
+          url: "echo://newtab",
+          is_loading: false,
+          can_go_back: false,
+          can_go_forward: false,
+        },
+      ],
+    },
+    bookmarks: [
       {
-        id: "tab-1",
-        title: "新标签页",
-        url: "echo://newtab",
-        is_loading: false,
-        can_go_back: false,
-        can_go_forward: false,
+        id: "sit-oa",
+        title: "上应大 OA 系统",
+        url: "https://portal.sit.edu.cn",
+        campus_intranet: true,
+      },
+      {
+        id: "sit-jwxt",
+        title: "上应大教务系统",
+        url: "https://jwxt.sit.edu.cn",
+        campus_intranet: true,
+      },
+      {
+        id: "sit-xg",
+        title: "上应大学工系统",
+        url: "https://xg.sit.edu.cn",
+        campus_intranet: true,
+      },
+      {
+        id: "sit-lib",
+        title: "上应图书馆",
+        url: "https://lib.sit.edu.cn",
+        campus_intranet: true,
       },
     ],
-  },
-  bookmarks: [
-    {
-      id: "sit-portal",
-      title: "应技大信息门户",
-      url: "https://myportal.sit.edu.cn/",
-      campus_intranet: true,
-    },
-    {
-      id: "sit-jwxt",
-      title: "本科教务系统",
-      url: "https://jwxt.sit.edu.cn/",
-      campus_intranet: true,
-    },
-    {
-      id: "sit-xg",
-      title: "学生工作系统",
-      url: "https://xg.sit.edu.cn/",
-      campus_intranet: true,
-    },
-    {
-      id: "sit-lib",
-      title: "图书馆数字资源",
-      url: "https://lib.sit.edu.cn/",
-      campus_intranet: true,
-    },
-    {
-      id: "sit-home",
-      title: "上海应技大官网",
-      url: "https://www.sit.edu.cn/",
-      campus_intranet: true,
-    },
-  ],
-  downloads: [],
-};
+    history: [],
+    downloads: [],
+  };
+}
+
+let fallbackMockState: BootstrapPayload = createInitialMockState();
+
+function recordMockHistory(title: string, url: string): void {
+  if (!url || url.startsWith("echo://") || url.startsWith("about:")) return;
+  const cleanUrl = url.replace(/\/$/, "");
+  fallbackMockState.history = fallbackMockState.history.filter(
+    (h) => h.url.replace(/\/$/, "") !== cleanUrl
+  );
+  fallbackMockState.history.unshift({
+    id: `hist-${Date.now()}-${mockHistSeq++}`,
+    title: title && title !== "新标签页" ? title : url,
+    url,
+    visited_at_ms: Date.now(),
+    campus_intranet: url.includes("sit.edu.cn"),
+  });
+}
 
 function buildMockLogsSnapshot(level?: string): LogsSnapshotPayload {
   const upper = level?.toUpperCase() ?? "ALL";
@@ -119,6 +140,13 @@ function buildMockLogsSnapshot(level?: string): LogsSnapshotPayload {
     error_count: fallbackMockLogs.filter((e) => e.level === "ERROR").length,
     warn_count: fallbackMockLogs.filter((e) => e.level === "WARN").length,
   };
+}
+
+export function resetMockStateForTests(
+  platform: BootstrapPayload["platform"] = "macos"
+): void {
+  fallbackMockState = createInitialMockState();
+  fallbackMockState.platform = platform;
 }
 
 export const echoApi = {
@@ -197,14 +225,6 @@ export const echoApi = {
     return invoke<EchoStatusSnapshot>("echo_vpn_logout", { clearSaved });
   },
 
-  async setRoutingMode(mode: RoutingMode): Promise<EchoStatusSnapshot> {
-    if (!isTauriRuntime()) {
-      fallbackMockState.status.routing_mode = mode;
-      return structuredClone(fallbackMockState.status);
-    }
-    return invoke<EchoStatusSnapshot>("echo_set_routing_mode", { mode });
-  },
-
   async setHomepage(homepage: string): Promise<string> {
     if (!isTauriRuntime()) {
       fallbackMockState.status.homepage = homepage;
@@ -215,17 +235,24 @@ export const echoApi = {
 
   async createTab(url?: string): Promise<TabsStatePayload> {
     if (!isTauriRuntime()) {
-      const id = `tab-${fallbackMockState.tabs_state.tabs.length + 1}`;
+      const id = `tab-${mockTabSeq++}`;
       const target = url?.trim() || "echo://newtab";
+      const normalized =
+        target.startsWith("http") || target.startsWith("echo://")
+          ? target
+          : `https://${target}`;
       fallbackMockState.tabs_state.tabs.push({
         id,
-        title: target === "echo://newtab" ? "新标签页" : target,
-        url: target,
+        title: normalized === "echo://newtab" ? "新标签页" : normalized,
+        url: normalized,
         is_loading: false,
         can_go_back: false,
         can_go_forward: false,
       });
       fallbackMockState.tabs_state.active_tab_id = id;
+      if (normalized !== "echo://newtab") {
+        recordMockHistory(normalized, normalized);
+      }
       return structuredClone(fallbackMockState.tabs_state);
     }
     return invoke<TabsStatePayload>("echo_tab_create", { url: url ?? null });
@@ -246,7 +273,7 @@ export const echoApi = {
       );
       if (remaining.length === 0) {
         remaining.push({
-          id: `tab-${Date.now()}`,
+          id: `tab-${mockTabSeq++}`,
           title: "新标签页",
           url: "echo://newtab",
           is_loading: false,
@@ -256,7 +283,9 @@ export const echoApi = {
       }
       fallbackMockState.tabs_state.tabs = remaining;
       if (
-        !remaining.some((t) => t.id === fallbackMockState.tabs_state.active_tab_id)
+        !remaining.some(
+          (t) => t.id === fallbackMockState.tabs_state.active_tab_id
+        )
       ) {
         fallbackMockState.tabs_state.active_tab_id =
           remaining[remaining.length - 1].id;
@@ -274,7 +303,17 @@ export const echoApi = {
           input.startsWith("http") || input.startsWith("echo://")
             ? input
             : `https://${input}`;
-        tab.title = tab.url === "echo://newtab" ? "新标签页" : tab.url;
+        const matchedBm = fallbackMockState.bookmarks.find(
+          (b) => b.url.replace(/\/$/, "") === tab.url.replace(/\/$/, "")
+        );
+        tab.title =
+          tab.url === "echo://newtab"
+            ? "新标签页"
+            : matchedBm?.title ?? tab.url;
+        tab.can_go_back = tab.url !== "echo://newtab";
+        if (tab.url !== "echo://newtab") {
+          recordMockHistory(tab.title, tab.url);
+        }
       }
       return structuredClone(fallbackMockState.tabs_state);
     }
@@ -319,6 +358,44 @@ export const echoApi = {
       return structuredClone(fallbackMockState.bookmarks);
     }
     return invoke<BookmarkItem[]>("echo_bookmark_remove", { idOrUrl });
+  },
+
+  async listHistory(): Promise<HistoryItem[]> {
+    if (!isTauriRuntime()) {
+      return structuredClone(fallbackMockState.history);
+    }
+    return invoke<HistoryItem[]>("echo_history_list");
+  },
+
+  async removeHistory(idOrUrl: string): Promise<HistoryItem[]> {
+    if (!isTauriRuntime()) {
+      fallbackMockState.history = fallbackMockState.history.filter(
+        (h) => h.id !== idOrUrl && h.url !== idOrUrl
+      );
+      return structuredClone(fallbackMockState.history);
+    }
+    return invoke<HistoryItem[]>("echo_history_remove", { idOrUrl });
+  },
+
+  async clearHistory(): Promise<HistoryItem[]> {
+    if (!isTauriRuntime()) {
+      fallbackMockState.history = [];
+      return [];
+    }
+    return invoke<HistoryItem[]>("echo_history_clear");
+  },
+
+  async windowControl(
+    action: "minimize" | "toggle_maximize" | "close" | "drag"
+  ): Promise<WindowStatePayload> {
+    if (!isTauriRuntime()) {
+      if (action === "toggle_maximize") {
+        fallbackMockState.window_state.is_maximized =
+          !fallbackMockState.window_state.is_maximized;
+      }
+      return structuredClone(fallbackMockState.window_state);
+    }
+    return invoke<WindowStatePayload>("echo_window_control", { action });
   },
 
   async getLogs(level?: string, limit = 600): Promise<LogsSnapshotPayload> {
@@ -397,11 +474,29 @@ export const echoApi = {
     );
   },
 
+  async onHistoryChanged(
+    cb: (items: HistoryItem[]) => void
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<HistoryItem[]>("echo://history-updated", (ev) =>
+      cb(ev.payload)
+    );
+  },
+
   async onDownloadsChanged(
     cb: (downloads: DownloadRecord[]) => void
   ): Promise<UnlistenFn> {
     if (!isTauriRuntime()) return () => {};
     return listen<DownloadRecord[]>("echo://downloads-updated", (ev) =>
+      cb(ev.payload)
+    );
+  },
+
+  async onWindowStateChanged(
+    cb: (ws: WindowStatePayload) => void
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<WindowStatePayload>("echo://window-state", (ev) =>
       cb(ev.payload)
     );
   },

@@ -1,8 +1,10 @@
-export type RoutingMode = "smart_split" | "global_vpn";
+export type RoutingMode = "smart_split";
 
 export type ThemeMode = "system" | "light" | "dark";
 
 export type LogLevelFilter = "ALL" | "ERROR" | "WARN" | "INFO" | "DEBUG";
+
+export type TerminalPane = "connection" | "logs";
 
 export type VpnUiPhase =
   | {
@@ -89,6 +91,14 @@ export interface BookmarkItem {
   campus_intranet: boolean;
 }
 
+export interface HistoryItem {
+  id: string;
+  title: string;
+  url: string;
+  visited_at_ms: number;
+  campus_intranet: boolean;
+}
+
 export interface DownloadRecord {
   id: string;
   url: string;
@@ -114,6 +124,11 @@ export interface LogsSnapshotPayload {
   warn_count: number;
 }
 
+export interface WindowStatePayload {
+  is_maximized: boolean;
+  is_fullscreen: boolean;
+}
+
 export interface BootstrapPayload {
   platform: "macos" | "windows" | "ios" | "android" | "linux";
   is_mobile: boolean;
@@ -121,6 +136,8 @@ export interface BootstrapPayload {
   status: EchoStatusSnapshot;
   tabs_state: TabsStatePayload;
   bookmarks: BookmarkItem[];
+  history: HistoryItem[];
   downloads: DownloadRecord[];
   log_file_path: string;
+  window_state: WindowStatePayload;
 }

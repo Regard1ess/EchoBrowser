@@ -15,7 +15,7 @@ use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 
 use crate::browser::is_likely_sit_campus_host;
-use crate::vault::{FIXED_VPN_URL, RoutingMode};
+use crate::vault::{FIXED_VPN_HOST, FIXED_VPN_URL, RoutingMode};
 
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const RECONNECT_WAIT_GRACE: Duration = Duration::from_secs(6);
@@ -75,11 +75,11 @@ pub struct ProxySharedState {
 }
 
 impl ProxySharedState {
-    pub fn new(anomaly_tx: mpsc::UnboundedSender<String>, initial_mode: RoutingMode) -> Arc<Self> {
+    pub fn new(anomaly_tx: mpsc::UnboundedSender<String>, _initial_mode: RoutingMode) -> Arc<Self> {
         let (phase_tx, phase_rx) = watch::channel(ProxyVpnPhase::NeedsCredentials);
         Arc::new(Self {
             active_session: RwLock::new(None),
-            routing_mode: RwLock::new(initial_mode),
+            routing_mode: RwLock::new(RoutingMode::SmartSplit),
             phase_tx,
             phase_rx,
             anomaly_tx,
@@ -96,11 +96,11 @@ impl ProxySharedState {
         let _ = self.phase_tx.send(phase);
     }
 
-    pub async fn set_routing_mode(&self, mode: RoutingMode) {
-        *self.routing_mode.write().await = mode;
+    pub async fn set_routing_mode(&self, _mode: RoutingMode) {
+        *self.routing_mode.write().await = RoutingMode::SmartSplit;
         let mut guard = self.active_session.write().await;
         if let Some(existing) = guard.take() {
-            *guard = Some(existing.with_allow_all_routes(mode.allow_all_routes()));
+            *guard = Some(existing.with_allow_all_routes(false));
         }
     }
 
@@ -347,11 +347,31 @@ impl Drop for EchoProxyServer {
     }
 }
 
+fn is_fixed_vpn_gateway_host(host: &str) -> bool {
+    host.trim()
+        .trim_end_matches('.')
+        .eq_ignore_ascii_case(FIXED_VPN_HOST)
+}
+
 async fn open_routed_upstream(
     state: &ProxySharedState,
     host: &str,
     port: u16,
 ) -> Result<OutboundStream, OutboundError> {
+    // Always connect directly to the VPN gateway itself (`vpn1.sit.edu.cn`) so opening the
+    // gateway page in a browser tab never recursively enters the EasyConnect L3IP tunnel.
+    if is_fixed_vpn_gateway_host(host) {
+        let tcp = tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect((host, port)))
+            .await
+            .map_err(|_| OutboundError::TimedOut)?
+            .map_err(|e| OutboundError::UpstreamFailed(e.to_string()))?;
+        state
+            .counters
+            .direct_connections
+            .fetch_add(1, Ordering::Relaxed);
+        return Ok(OutboundStream::Direct(tcp));
+    }
+
     if let Some(session) = state.wait_for_session().await {
         match session.plan_tcp_connect((host, port)).await {
             Ok(RoutePlan::VpnResolved(_)) => {

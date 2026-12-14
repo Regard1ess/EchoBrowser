@@ -35,6 +35,13 @@ impl ResourceSet {
             .any(|(domain, rule)| domain_rule_matches(host, port, protocol, domain, rule))
     }
 
+    pub fn has_static_dns(&self, host: &str) -> bool {
+        let normalized = host.trim().trim_end_matches('.');
+        self.static_dns
+            .keys()
+            .any(|k| k.trim_end_matches('.').eq_ignore_ascii_case(normalized))
+    }
+
     pub fn matches_ip(&self, ip: IpAddr, port: u16, protocol: RouteProtocol) -> bool {
         self.ip_rules
             .iter()

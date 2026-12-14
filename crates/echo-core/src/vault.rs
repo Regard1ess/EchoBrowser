@@ -31,8 +31,10 @@ pub enum RoutingMode {
 }
 
 impl RoutingMode {
+    /// EchoBrowser strictly enforces campus intranet split-routing:
+    /// campus intranet resources go via `vpn1.sit.edu.cn`, external websites connect directly.
     pub fn allow_all_routes(self) -> bool {
-        matches!(self, Self::GlobalVpn)
+        false
     }
 }
 
@@ -191,7 +193,7 @@ impl CredentialVault {
             username: stored_username.clone(),
             remember_password,
             auto_connect: remember_password && auto_connect,
-            routing_mode: existing.routing_mode,
+            routing_mode: RoutingMode::SmartSplit,
             homepage: existing.homepage.clone(),
             nonce_b64,
             ciphertext_b64,
@@ -206,7 +208,7 @@ impl CredentialVault {
             username: stored_username,
             remember_password,
             auto_connect: disk.auto_connect,
-            routing_mode: disk.routing_mode,
+            routing_mode: RoutingMode::SmartSplit,
             homepage: disk.homepage,
             has_saved_password: remember_password,
         })
@@ -214,7 +216,7 @@ impl CredentialVault {
 
     pub fn update_preferences(
         &self,
-        routing_mode: Option<RoutingMode>,
+        _routing_mode: Option<RoutingMode>,
         homepage: Option<String>,
         auto_connect: Option<bool>,
     ) -> io::Result<StoredPreferences> {
@@ -230,9 +232,7 @@ impl CredentialVault {
             ciphertext_b64: None,
         });
         disk.server_url = FIXED_VPN_URL.to_string();
-        if let Some(mode) = routing_mode {
-            disk.routing_mode = mode;
-        }
+        disk.routing_mode = RoutingMode::SmartSplit;
         if let Some(home) = homepage
             && !home.trim().is_empty()
         {
@@ -255,7 +255,7 @@ impl CredentialVault {
             username: String::new(),
             remember_password: false,
             auto_connect: false,
-            routing_mode: existing.routing_mode,
+            routing_mode: RoutingMode::SmartSplit,
             homepage: existing.homepage,
             nonce_b64: None,
             ciphertext_b64: None,
@@ -281,7 +281,7 @@ impl CredentialVault {
             },
             remember_password: disk.remember_password,
             auto_connect: disk.remember_password && disk.auto_connect,
-            routing_mode: disk.routing_mode,
+            routing_mode: RoutingMode::SmartSplit,
             homepage: if disk.homepage.trim().is_empty() {
                 DEFAULT_HOMEPAGE.to_string()
             } else {

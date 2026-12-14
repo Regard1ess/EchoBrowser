@@ -81,6 +81,15 @@ impl LocalRouteOverrides {
         })
     }
 
+    fn matches_exact_domain(&self, host: &str, port: u16, protocol: RouteProtocol) -> bool {
+        self.domain_rules
+            .iter()
+            .filter(|(domain, _)| !domain.starts_with('.'))
+            .any(|(domain, rule)| {
+                route_match::domain_rule_matches(host, port, protocol, domain, rule)
+            })
+    }
+
     fn matches_ip(&self, ip: IpAddr, port: u16, protocol: RouteProtocol) -> bool {
         self.ip_rules
             .iter()
@@ -450,11 +459,17 @@ impl EasyConnectSession {
             return self.plan_ip_route(ip, port, protocol);
         }
 
-        let domain_matches_server = self.inner.resources.matches_domain(&host, port, protocol);
-        let domain_matches_override = self
+        let domain_matches_server = self.inner.resources.matches_domain(&host, port, protocol)
+            || self.inner.resources.has_static_dns(&host);
+        let domain_matches_exact_override = self
             .inner
             .local_route_overrides
-            .matches_domain(&host, port, protocol);
+            .matches_exact_domain(&host, port, protocol);
+        let domain_matches_override = domain_matches_exact_override
+            || self
+                .inner
+                .local_route_overrides
+                .matches_domain(&host, port, protocol);
 
         if self.inner.allow_all_routes || domain_matches_server || domain_matches_override {
             let ip = self
@@ -463,7 +478,13 @@ impl EasyConnectSession {
                 .resolve_for_vpn(&host)
                 .await
                 .map_err(Error::Resolve)?;
-            self.plan_host_route(&host, ip, port, protocol, domain_matches_server)
+            self.plan_host_route(
+                &host,
+                ip,
+                port,
+                protocol,
+                domain_matches_server || domain_matches_exact_override,
+            )
         } else {
             let ip = self
                 .inner
@@ -485,7 +506,7 @@ impl EasyConnectSession {
         ip: IpAddr,
         port: u16,
         protocol: RouteProtocol,
-        domain_matches_server: bool,
+        explicit_vpn_domain: bool,
     ) -> Result<RoutePlan, Error> {
         let addr = SocketAddr::new(ip, port);
         // Never send Clash/Surge Fake-IP (198.18.0.0/15) or bogon packets into Sangfor L3IP tunnel,
@@ -496,11 +517,11 @@ impl EasyConnectSession {
 
         if self.inner.allow_all_routes || self.matches_any_resource(host, ip, port, protocol) {
             // If a host ONLY matched a broad local wildcard override (e.g. `.sit.edu.cn`), was NOT in
-            // Sangfor's server-pushed `<Rc>` domain_rules, and resolved to an external public IP outside
-            // Sangfor's `<Rc>` ip_rules (such as a public cloud CDN), route it Direct so Sangfor's L3IP
-            // ACL never rejects the packet and drops the tunnel.
+            // Sangfor's server-pushed `<Rc>` domain_rules/static_dns or an exact campus host override,
+            // and resolved to an external public IP outside both server and local IP rules (such as a
+            // third-party cloud CDN), route it Direct so Sangfor's L3IP ACL never drops the tunnel.
             if !self.inner.allow_all_routes
-                && !domain_matches_server
+                && !explicit_vpn_domain
                 && !self.matches_ip_resource(ip, port, protocol)
                 && !self.inner.resources.ip_rules.is_empty()
                 && !matches!(ip, IpAddr::V4(v4) if v4.is_private())
@@ -597,6 +618,7 @@ impl EasyConnectSession {
         protocol: RouteProtocol,
     ) -> bool {
         self.inner.resources.matches_domain(host, port, protocol)
+            || self.inner.resources.has_static_dns(host)
             || self
                 .inner
                 .local_route_overrides
@@ -774,6 +796,99 @@ mod tests {
                 .await
                 .unwrap(),
             RoutePlan::Direct("198.18.0.73:443".parse().unwrap())
+        );
+    }
+
+    #[tokio::test]
+    async fn jwxt_sit_public_cernet_ip_routes_via_vpn_while_external_cdn_routes_direct() {
+        let transport = TransportStack::new(|_| async {
+            let (stream, _) = tokio::io::duplex(16);
+            Ok(VpnStream::new(stream))
+        });
+        let mut resources = ResourceSet::default();
+        resources.ip_rules.push(IpRule {
+            ip_min: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 0)),
+            ip_max: IpAddr::V4(Ipv4Addr::new(10, 255, 255, 255)),
+            port_min: 1,
+            port_max: 65535,
+            protocol: RouteProtocol::All,
+        });
+
+        let dns_map = HashMap::from([
+            (
+                "jwxt.sit.edu.cn".to_string(),
+                IpAddr::V4(Ipv4Addr::new(210, 35, 66, 210)),
+            ),
+            (
+                "myportal.sit.edu.cn".to_string(),
+                IpAddr::V4(Ipv4Addr::new(210, 35, 67, 5)),
+            ),
+            (
+                "cdn.sit.edu.cn".to_string(),
+                IpAddr::V4(Ipv4Addr::new(47, 100, 20, 30)),
+            ),
+            (
+                "github.com".to_string(),
+                IpAddr::V4(Ipv4Addr::new(140, 82, 114, 4)),
+            ),
+        ]);
+
+        let full_rule = DomainRule {
+            port_min: 1,
+            port_max: 65535,
+            protocol: RouteProtocol::All,
+        };
+        let overrides = LocalRouteOverrides::new(
+            HashMap::from([
+                (".sit.edu.cn".to_string(), full_rule.clone()),
+                ("jwxt.sit.edu.cn".to_string(), full_rule),
+            ]),
+            vec![IpRule {
+                ip_min: IpAddr::V4(Ipv4Addr::new(210, 35, 0, 0)),
+                ip_max: IpAddr::V4(Ipv4Addr::new(210, 35, 255, 255)),
+                port_min: 1,
+                port_max: 65535,
+                protocol: RouteProtocol::All,
+            }],
+        );
+
+        let session = EasyConnectSession::new(
+            Ipv4Addr::new(10, 251, 0, 18),
+            resources,
+            SessionResolver::new(dns_map.clone(), None, dns_map),
+            transport,
+        )
+        .with_local_route_overrides(overrides)
+        .with_route_policy(RoutePolicy::DirectNonResourceTargets)
+        .with_allow_all_routes(false);
+
+        assert_eq!(
+            session
+                .plan_tcp_connect(("jwxt.sit.edu.cn", 443_u16))
+                .await
+                .unwrap(),
+            RoutePlan::VpnResolved("210.35.66.210:443".parse().unwrap())
+        );
+        assert_eq!(
+            session
+                .plan_tcp_connect(("myportal.sit.edu.cn", 443_u16))
+                .await
+                .unwrap(),
+            RoutePlan::VpnResolved("210.35.67.5:443".parse().unwrap())
+        );
+        assert_eq!(
+            session
+                .plan_tcp_connect(("cdn.sit.edu.cn", 443_u16))
+                .await
+                .unwrap(),
+            RoutePlan::Direct("47.100.20.30:443".parse().unwrap())
+        );
+        assert_eq!(
+            session
+                .plan_tcp_connect(("github.com", 443_u16))
+                .await
+                .unwrap(),
+            RoutePlan::Direct("140.82.114.4:443".parse().unwrap())
         );
     }
 }

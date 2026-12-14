@@ -1,18 +1,24 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   EchoBrowserController,
   formatBytes,
   isLikelySitCampusUrl,
 } from "./app";
-import { echoApi } from "./ipc";
+import { echoApi, resetMockStateForTests } from "./ipc";
 
-// Matches Pictographic / Emoji Unicode ranges to ensure zero ugly emoji icons remain
+// Matches Pictographic / Emoji Unicode ranges to ensure zero emoji characters remain
 const EMOJI_REGEX = /\p{Extended_Pictographic}/u;
 
-describe("EchoBrowser Frontend UI, Chrome Light/Dark Theme, SVG Icons & Diagnostic Logs", () => {
-  it("classifies *.sit.edu.cn and private campus IPs as SIT intranet targets", () => {
+describe("EchoBrowser Borderless Chrome UI, History, Terminal Hub, IME & Log Scroll", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetMockStateForTests("macos");
+  });
+
+  it("classifies *.sit.edu.cn, 210.35.0.0/16 CERNET campus IPs, and private campus IPs as SIT intranet targets", () => {
     expect(isLikelySitCampusUrl("https://vpn1.sit.edu.cn/")).toBe(true);
     expect(isLikelySitCampusUrl("https://jwxt.sit.edu.cn/sso/login")).toBe(true);
+    expect(isLikelySitCampusUrl("https://210.35.66.210/jwglxt")).toBe(true);
     expect(isLikelySitCampusUrl("http://10.1.20.18:8080/")).toBe(true);
     expect(
       isLikelySitCampusUrl("https://github.com/sunnysab/smelly-connect")
@@ -26,77 +32,206 @@ describe("EchoBrowser Frontend UI, Chrome Light/Dark Theme, SVG Icons & Diagnost
     expect(formatBytes(5 * 1024 * 1024)).toBe("5.0 MB");
   });
 
-  it("prompts user on launch to configure SIT credentials with fixed https://vpn1.sit.edu.cn and optional remember checkbox", async () => {
+  it("renders trimmed SIT subtitle, exact 4 campus bookmarks, and macOS traffic-light spacer", async () => {
     document.body.innerHTML = `<div id="app"></div>`;
     const root = document.getElementById("app")!;
     const controller = new EchoBrowserController(root);
     await controller.mount();
 
-    const loginModal = root.querySelector("#login-modal");
-    expect(loginModal).not.toBeNull();
-    expect(loginModal?.textContent).toContain("https://vpn1.sit.edu.cn");
-    expect(loginModal?.textContent).toContain("记住账号密码");
+    // Dismiss initial login modal to inspect New Tab Page
+    root.querySelector<HTMLButtonElement>("#btn-login-skip")?.click();
 
-    // Verify all icons are vector SVGs and zero emojis exist in rendered UI
-    expect(root.querySelectorAll("svg.svg-icon").length).toBeGreaterThan(10);
+    const subtitle = root.querySelector(".ntp-subtitle")?.textContent?.trim();
+    expect(subtitle).toBe("上海应用技术大学校园内网浏览器");
+    expect(subtitle).not.toContain("内置智能分流");
+
+    const tileTitles = Array.from(
+      root.querySelectorAll(".ntp-tile .ntp-tile-title")
+    ).map((el) => el.textContent?.trim());
+    expect(tileTitles).toEqual([
+      "上应大 OA 系统",
+      "上应大教务系统",
+      "上应大学工系统",
+      "上应图书馆",
+    ]);
+
+    // macOS borderless chrome: traffic light spacer on left, no Windows caption buttons
+    expect(root.querySelector(".macos-traffic-spacer")).not.toBeNull();
+    expect(root.querySelector(".win-caption-controls")).toBeNull();
+
+    // No standalone outer theme toggle button on toolbar
+    expect(root.querySelector("#btn-theme-toggle")).toBeNull();
     expect(EMOJI_REGEX.test(root.textContent ?? "")).toBe(false);
+  });
 
-    // Fill credentials and submit
+  it("renders Windows borderless Chrome caption controls on Windows platform", async () => {
+    resetMockStateForTests("windows");
+    document.body.innerHTML = `<div id="app"></div>`;
+    const root = document.getElementById("app")!;
+    const controller = new EchoBrowserController(root);
+    await controller.mount();
+
+    expect(root.querySelector(".macos-traffic-spacer")).toBeNull();
+    expect(root.querySelector(".win-caption-controls")).not.toBeNull();
+    const maxBtn = root.querySelector<HTMLButtonElement>("#btn-win-max");
+    expect(maxBtn).not.toBeNull();
+    expect(maxBtn?.title).toBe("最大化");
+
+    maxBtn?.click();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(maxBtn?.title).toBe("向下还原");
+  });
+
+  it("places theme toggle & browsing history in three-dots menu and consolidates VPN settings + logs into terminal icon", async () => {
+    document.body.innerHTML = `<div id="app"></div>`;
+    const root = document.getElementById("app")!;
+    const controller = new EchoBrowserController(root);
+    await controller.mount();
+
+    // Login first
     const userInp = root.querySelector<HTMLInputElement>("#login-username")!;
     const passInp = root.querySelector<HTMLInputElement>("#login-password")!;
     userInp.value = "2210400101";
     userInp.dispatchEvent(new Event("input"));
     passInp.value = "SitSecret2026";
     passInp.dispatchEvent(new Event("input"));
-
-    const form = root.querySelector<HTMLFormElement>("#vpn-login-form")!;
-    form.dispatchEvent(new Event("submit", { cancelable: true }));
-
-    // Wait microtask tick for login promise
+    root
+      .querySelector<HTMLFormElement>("#vpn-login-form")!
+      .dispatchEvent(new Event("submit", { cancelable: true }));
     await new Promise((r) => setTimeout(r, 20));
 
-    expect(root.querySelector("#login-modal")).toBeNull();
-    expect(root.querySelector("#btn-vpn-pill")?.textContent).toContain(
-      "10.251.12.34"
+    // Navigate to jwxt.sit.edu.cn so history records a campus visit
+    root
+      .querySelector<HTMLButtonElement>(
+        '.bookmark-chip[data-open-url="https://jwxt.sit.edu.cn"]'
+      )
+      ?.click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Open Three-Dots Menu -> verify theme switcher & browsing history, and NO legacy items
+    root.querySelector<HTMLButtonElement>("#btn-more")?.click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const moreModal = root.querySelector("#more-modal");
+    expect(moreModal).not.toBeNull();
+    expect(moreModal?.textContent).toContain("深浅外观");
+    expect(moreModal?.textContent).toContain("历史记录");
+    expect(moreModal?.textContent).toContain("上应大教务系统");
+    expect(moreModal?.textContent).toContain("https://jwxt.sit.edu.cn");
+    expect(moreModal?.textContent).not.toContain("代理隔离");
+    expect(moreModal?.textContent).not.toContain("流量分流策略");
+    expect(moreModal?.textContent).not.toContain("故障排查与运行日志");
+
+    // Switch theme inside Three-Dots Menu
+    moreModal
+      ?.querySelector<HTMLButtonElement>('[data-set-theme="dark"]')
+      ?.click();
+    expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+    expect(localStorage.getItem("echo_browser_theme_mode")).toBe("dark");
+
+    // Clear history inside Three-Dots Menu
+    root.querySelector<HTMLButtonElement>("#btn-history-clear")?.click();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(root.querySelector("#history-list-box")?.textContent).toContain(
+      "暂无浏览历史记录"
     );
-    expect(EMOJI_REGEX.test(root.textContent ?? "")).toBe(false);
+
+    // Open Terminal Hub -> verify VPN connection settings & logs tabs without removed rows
+    root.querySelector<HTMLButtonElement>("#btn-terminal")?.click();
+    const termModal = root.querySelector("#terminal-modal");
+    expect(termModal).not.toBeNull();
+    expect(termModal?.textContent).toContain("https://vpn1.sit.edu.cn");
+    expect(termModal?.textContent).toContain("当前隧道状态");
+    expect(termModal?.textContent).toContain("账号密码设置");
+    expect(termModal?.textContent).not.toContain("代理隔离");
+    expect(termModal?.textContent).not.toContain("流量分流策略");
+    expect(termModal?.textContent).not.toContain("故障排查与运行日志");
+    expect(EMOJI_REGEX.test(termModal?.textContent ?? "")).toBe(false);
   });
 
-  it("supports Chrome-style light and dark theme switching and diagnostic log viewing", async () => {
-    localStorage.clear();
+  it("preserves diagnostic log console scroll position on refresh instead of resetting to line 1", async () => {
     document.body.innerHTML = `<div id="app"></div>`;
     const root = document.getElementById("app")!;
     const controller = new EchoBrowserController(root);
     await controller.mount();
 
-    // Default resolves to light when matchMedia is false in jsdom
-    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+    root.querySelector<HTMLButtonElement>("#btn-login-skip")?.click();
 
-    // Click toolbar theme toggle -> switches to dark
-    root.querySelector<HTMLButtonElement>("#btn-theme-toggle")?.click();
-    expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
-    expect(localStorage.getItem("echo_browser_theme_mode")).toBe("dark");
+    for (let i = 1; i <= 25; i++) {
+      await echoApi.clientLog(
+        "INFO",
+        "echo_core::proxy",
+        `第 ${i} 行内网分流诊断日志 jwxt.sit.edu.cn -> 210.35.66.210`
+      );
+    }
 
-    // Switch back to light
-    root.querySelector<HTMLButtonElement>("#btn-theme-toggle")?.click();
-    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
-
-    // Record a diagnostic error log and open the Logs viewer
-    await echoApi.clientLog(
-      "ERROR",
-      "ios::wkwebview",
-      "测试诊断日志条目: SOCKS5 连接超时排查"
-    );
-
-    root.querySelector<HTMLButtonElement>("#btn-logs")?.click();
+    // Open Terminal Hub and switch to Diagnostic Logs pane
+    root.querySelector<HTMLButtonElement>("#btn-terminal")?.click();
+    root
+      .querySelector<HTMLButtonElement>('[data-terminal-pane="logs"]')
+      ?.click();
     await new Promise((r) => setTimeout(r, 20));
 
-    const logsModal = root.querySelector("#logs-modal");
-    expect(logsModal).not.toBeNull();
-    expect(logsModal?.textContent).toContain("echobrowser.log");
-    expect(logsModal?.textContent).toContain(
-      "测试诊断日志条目: SOCKS5 连接超时排查"
+    const logBox = root.querySelector<HTMLElement>("#log-console-box")!;
+    expect(logBox).not.toBeNull();
+
+    // Simulate scrollable metrics in jsdom and user scrolling up to a specific line (scrollTop = 185)
+    Object.defineProperty(logBox, "scrollHeight", {
+      configurable: true,
+      get: () => 960,
+    });
+    Object.defineProperty(logBox, "clientHeight", {
+      configurable: true,
+      get: () => 320,
+    });
+    logBox.scrollTop = 185;
+    logBox.dispatchEvent(new Event("scroll"));
+
+    // Click Refresh button -> DOM node and exact scrollTop (185) must be preserved!
+    root.querySelector<HTMLButtonElement>("#btn-logs-refresh")?.click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const logBoxAfter = root.querySelector<HTMLElement>("#log-console-box")!;
+    expect(logBoxAfter).toBe(logBox);
+    expect(logBoxAfter.scrollTop).toBe(185);
+  });
+
+  it("guards Chinese IME composition without destroying input DOM nodes or duplicating characters", async () => {
+    document.body.innerHTML = `<div id="app"></div>`;
+    const root = document.getElementById("app")!;
+    const controller = new EchoBrowserController(root);
+    await controller.mount();
+
+    root.querySelector<HTMLButtonElement>("#btn-login-skip")?.click();
+    root.querySelector<HTMLButtonElement>("#btn-terminal")?.click();
+    root
+      .querySelector<HTMLButtonElement>('[data-terminal-pane="logs"]')
+      ?.click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const kwInput = root.querySelector<HTMLInputElement>("#log-keyword-input")!;
+    expect(kwInput).not.toBeNull();
+
+    // Simulate Pinyin IME composition sequence: s -> sh -> shang -> 上海
+    kwInput.dispatchEvent(new CompositionEvent("compositionstart"));
+    kwInput.value = "sh";
+    kwInput.dispatchEvent(
+      new InputEvent("input", { bubbles: true, isComposing: true })
     );
-    expect(EMOJI_REGEX.test(logsModal?.textContent ?? "")).toBe(false);
+    kwInput.value = "shang";
+    kwInput.dispatchEvent(
+      new InputEvent("input", { bubbles: true, isComposing: true })
+    );
+
+    // Input node must remain the exact same DOM instance throughout composition
+    expect(root.querySelector("#log-keyword-input")).toBe(kwInput);
+
+    kwInput.value = "上海";
+    kwInput.dispatchEvent(
+      new CompositionEvent("compositionend", { bubbles: true, data: "上海" })
+    );
+
+    expect(root.querySelector("#log-keyword-input")).toBe(kwInput);
+    expect(kwInput.value).toBe("上海");
   });
 });

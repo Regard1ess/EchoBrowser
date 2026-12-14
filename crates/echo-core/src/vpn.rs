@@ -9,7 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
 use smelly_connect::domain::route_policy::RoutePolicy;
-use smelly_connect::resource::DomainRule;
+use smelly_connect::resource::{DomainRule, IpRule};
 use smelly_connect::session::IcmpKeepAliveTarget;
 use smelly_connect::{
     CaptchaError, CaptchaHandler, EasyConnectConfig, LocalRouteOverrides, RouteProtocol, Session,
@@ -18,7 +18,7 @@ use tokio::sync::{Mutex, RwLock, mpsc, oneshot, watch};
 use tracing::{error, info, warn};
 use zeroize::Zeroize;
 
-use crate::browser::BookmarkStore;
+use crate::browser::{BookmarkStore, HistoryStore};
 use crate::proxy::{EchoProxyServer, ProxySharedState, ProxyTrafficSnapshot, ProxyVpnPhase};
 use crate::vault::{
     CredentialVault, DEFAULT_KEEPALIVE_HOST, FIXED_VPN_HOST, FIXED_VPN_URL, RoutingMode,
@@ -199,23 +199,47 @@ impl SessionConnector for SmellyConnectConnector {
     }
 }
 
-pub fn apply_sit_routing(session: Session, routing_mode: RoutingMode) -> Session {
+pub fn apply_sit_routing(session: Session, _routing_mode: RoutingMode) -> Session {
     let mut domain_rules = session.local_route_overrides().domain_rules().clone();
     let full_rule = DomainRule {
         port_min: 1,
         port_max: 65535,
         protocol: RouteProtocol::All,
     };
-    domain_rules.insert(".sit.edu.cn".to_string(), full_rule.clone());
-    domain_rules.insert("sit.edu.cn".to_string(), full_rule);
+    for domain in [
+        ".sit.edu.cn",
+        "sit.edu.cn",
+        "jwxt.sit.edu.cn",
+        "portal.sit.edu.cn",
+        "myportal.sit.edu.cn",
+        "xg.sit.edu.cn",
+        "lib.sit.edu.cn",
+        "authserver.sit.edu.cn",
+    ] {
+        domain_rules.insert(domain.to_string(), full_rule.clone());
+    }
 
-    let ip_rules = session.local_route_overrides().ip_rules().to_vec();
+    // Include SIT's CERNET public campus IPv4 allocation (210.35.0.0/16, covering 210.35.64.0/19
+    // such as jwxt.sit.edu.cn = 210.35.66.210 and myportal.sit.edu.cn = 210.35.67.5) so off-campus
+    // connections to SIT public-IP intranet services always route through the VPN tunnel, while
+    // `proxy.rs` explicitly connects `vpn1.sit.edu.cn` itself directly.
+    let mut ip_rules = session.local_route_overrides().ip_rules().to_vec();
+    let sit_cernet_rule = IpRule {
+        ip_min: std::net::IpAddr::V4(std::net::Ipv4Addr::new(210, 35, 0, 0)),
+        ip_max: std::net::IpAddr::V4(std::net::Ipv4Addr::new(210, 35, 255, 255)),
+        port_min: 1,
+        port_max: 65535,
+        protocol: RouteProtocol::All,
+    };
+    if !ip_rules.contains(&sit_cernet_rule) {
+        ip_rules.push(sit_cernet_rule);
+    }
     let overrides = LocalRouteOverrides::new(domain_rules, ip_rules);
 
     session
         .with_local_route_overrides(overrides)
         .with_route_policy(RoutePolicy::DirectNonResourceTargets)
-        .with_allow_all_routes(routing_mode.allow_all_routes())
+        .with_allow_all_routes(false)
 }
 
 #[derive(Debug, Clone)]
@@ -264,6 +288,7 @@ struct PendingCaptchaChallenge {
 pub struct EchoVpnManager {
     vault: CredentialVault,
     bookmarks: BookmarkStore,
+    history: HistoryStore,
     proxy_state: Arc<ProxySharedState>,
     proxy_server: Mutex<EchoProxyServer>,
     http_addr: std::net::SocketAddr,
@@ -292,6 +317,7 @@ impl EchoVpnManager {
         let data_dir = data_dir.into();
         let vault = CredentialVault::new(&data_dir).map_err(|e| e.to_string())?;
         let bookmarks = BookmarkStore::new(&data_dir).map_err(|e| e.to_string())?;
+        let history = HistoryStore::new(&data_dir).map_err(|e| e.to_string())?;
         let prefs: StoredPreferences = vault.load_preferences().unwrap_or_default();
 
         let (anomaly_tx, anomaly_rx) = mpsc::unbounded_channel();
@@ -328,6 +354,7 @@ impl EchoVpnManager {
         let manager = Arc::new(Self {
             vault,
             bookmarks,
+            history,
             proxy_state,
             proxy_server: Mutex::new(proxy_server),
             http_addr,
@@ -357,6 +384,10 @@ impl EchoVpnManager {
 
     pub fn bookmarks(&self) -> &BookmarkStore {
         &self.bookmarks
+    }
+
+    pub fn history(&self) -> &HistoryStore {
+        &self.history
     }
 
     pub fn http_proxy_url(&self) -> String {
@@ -469,12 +500,13 @@ impl EchoVpnManager {
             .map_err(|_| "VPN 守护线程已关闭".to_string())
     }
 
-    pub async fn set_routing_mode(&self, mode: RoutingMode) -> Result<(), String> {
+    pub async fn set_routing_mode(&self, _mode: RoutingMode) -> Result<(), String> {
+        let enforced = RoutingMode::SmartSplit;
         self.vault
-            .update_preferences(Some(mode), None, None)
+            .update_preferences(Some(enforced), None, None)
             .map_err(|e| e.to_string())?;
-        self.proxy_state.set_routing_mode(mode).await;
-        let _ = self.cmd_tx.send(SupervisorCommand::SetRoutingMode(mode));
+        self.proxy_state.set_routing_mode(enforced).await;
+        let _ = self.cmd_tx.send(SupervisorCommand::SetRoutingMode(enforced));
         Ok(())
     }
 

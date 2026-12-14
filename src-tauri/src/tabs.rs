@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 #[cfg(desktop)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use echo_core::{BrowserTabSnapshot, normalize_navigation_input};
+use echo_core::{BrowserTabSnapshot, HistoryStore, normalize_navigation_input};
 use serde::{Deserialize, Serialize};
 #[cfg(desktop)]
 use tauri::Manager;
@@ -58,10 +58,16 @@ pub struct BrowserTabsController {
     inner: Mutex<TabsInner>,
     http_proxy_port: u16,
     socks5_proxy_port: u16,
+    history: HistoryStore,
 }
 
 impl BrowserTabsController {
-    pub fn new(http_proxy_port: u16, socks5_proxy_port: u16, initial_url: &str) -> Arc<Self> {
+    pub fn new(
+        http_proxy_port: u16,
+        socks5_proxy_port: u16,
+        initial_url: &str,
+        history: HistoryStore,
+    ) -> Arc<Self> {
         let first_id = format!("tab-{}", TAB_SEQ.fetch_add(1, Ordering::Relaxed));
         let normalized = normalize_navigation_input(initial_url);
         let first_tab = BrowserTabSnapshot {
@@ -89,7 +95,20 @@ impl BrowserTabsController {
             }),
             http_proxy_port,
             socks5_proxy_port,
+            history,
         })
+    }
+
+    fn record_history_visit<R: Runtime>(&self, app: &AppHandle<R>, title: &str, url: &str) {
+        if let Ok(items) = self.history.record(title, url) {
+            let _ = app.emit("echo://history-updated", &items);
+        }
+    }
+
+    fn sync_history_title<R: Runtime>(&self, app: &AppHandle<R>, url: &str, title: &str) {
+        if let Ok(Some(items)) = self.history.update_title(url, title) {
+            let _ = app.emit("echo://history-updated", &items);
+        }
     }
 
     pub fn snapshot(&self) -> TabsStatePayload {
@@ -149,6 +168,7 @@ impl BrowserTabsController {
         info!("新建标签页: id={}, url={}", tab_id, target_url);
 
         if target_url != "echo://newtab" {
+            self.record_history_visit(app, &target_url, &target_url);
             self.ensure_and_navigate_native_tab(app, &tab_id, &target_url)
                 .await?;
         }
@@ -268,6 +288,7 @@ impl BrowserTabsController {
         info!("标签页导航: id={} -> {}", tab_id, normalized);
 
         if normalized != "echo://newtab" {
+            self.record_history_visit(app, &normalized, &normalized);
             if let Err(err) = self
                 .ensure_and_navigate_native_tab(app, tab_id, &normalized)
                 .await
@@ -343,6 +364,8 @@ impl BrowserTabsController {
         is_loading: Option<bool>,
     ) {
         let mut window_title_to_sync: Option<String> = None;
+        let mut history_title_update: Option<(String, String)> = None;
+        let mut history_page_loaded: Option<(String, String)> = None;
         let snap = {
             let mut guard = self.inner.lock().unwrap();
             let active_id = guard.active_tab_id.clone();
@@ -350,7 +373,9 @@ impl BrowserTabsController {
                 if let Some(t) = new_title
                     && !t.trim().is_empty()
                 {
-                    tab.title = t.trim().to_string();
+                    let trimmed = t.trim().to_string();
+                    tab.title = trimmed.clone();
+                    history_title_update = Some((tab.url.clone(), trimmed));
                 }
                 if let Some(u) = new_url
                     && !u.trim().is_empty()
@@ -360,6 +385,9 @@ impl BrowserTabsController {
                 }
                 if let Some(loading) = is_loading {
                     tab.is_loading = loading;
+                    if !loading && tab.url != "echo://newtab" {
+                        history_page_loaded = Some((tab.title.clone(), tab.url.clone()));
+                    }
                 }
                 if tab.id == active_id {
                     window_title_to_sync = Some(format!("{} — EchoBrowser", tab.title));
@@ -370,6 +398,12 @@ impl BrowserTabsController {
                 active_tab_id: guard.active_tab_id.clone(),
             }
         };
+
+        if let Some((title, url)) = history_page_loaded {
+            self.record_history_visit(app, &title, &url);
+        } else if let Some((url, title)) = history_title_update {
+            self.sync_history_title(app, &url, &title);
+        }
 
         #[cfg(not(desktop))]
         let _ = &window_title_to_sync;
@@ -394,6 +428,7 @@ impl BrowserTabsController {
         can_go_back: bool,
         can_go_forward: bool,
     ) {
+        let mut history_loaded: Option<(String, String)> = None;
         let snap = {
             let mut guard = self.inner.lock().unwrap();
             if let Some(tab) = guard.tabs.iter_mut().find(|t| t.id == tab_id) {
@@ -410,12 +445,18 @@ impl BrowserTabsController {
                 tab.is_loading = is_loading;
                 tab.can_go_back = can_go_back;
                 tab.can_go_forward = can_go_forward;
+                if !is_loading && tab.url != "echo://newtab" {
+                    history_loaded = Some((tab.title.clone(), tab.url.clone()));
+                }
             }
             TabsStatePayload {
                 tabs: guard.tabs.clone(),
                 active_tab_id: guard.active_tab_id.clone(),
             }
         };
+        if let Some((h_title, h_url)) = history_loaded {
+            self.record_history_visit(app, &h_title, &h_url);
+        }
         let _ = app.emit("echo://tabs-updated", &snap);
     }
 

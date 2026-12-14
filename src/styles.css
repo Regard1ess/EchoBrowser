@@ -2,7 +2,7 @@
 [data-theme="light"] {
   color-scheme: light;
   --chrome-frame: #dee1e6;
-  --chrome-tab-hover: #ebeef2;
+  --chrome-tab-hover: #edf0f4;
   --chrome-toolbar: #ffffff;
   --chrome-omnibox: #f1f3f4;
   --chrome-omnibox-hover: #e8eaed;
@@ -11,27 +11,31 @@
   --chrome-surface: #f8f9fa;
   --chrome-elevated: #ffffff;
   --chrome-border: #dadce0;
-  --chrome-border-subtle: #e8eaed;
+  --chrome-border-subtle: #eef0f3;
   --text-primary: #202124;
   --text-secondary: #5f6368;
   --text-muted: #80868b;
   --accent: #1a73e8;
   --accent-hover: #1557b0;
   --accent-fg: #ffffff;
-  --accent-soft: #e8f0fe;
-  --icon-hover: rgba(32, 33, 36, 0.08);
+  --accent-soft: rgba(26, 115, 232, 0.11);
+  --icon-hover: rgba(60, 64, 67, 0.09);
+  --icon-active: rgba(60, 64, 67, 0.15);
   --status-green: #188038;
   --status-green-bg: #e6f4ea;
   --status-amber: #b06000;
   --status-amber-bg: #fef7e0;
-  --status-red: #c5221f;
+  --status-red: #d93025;
   --status-red-bg: #fce8e6;
-  --modal-backdrop: rgba(32, 33, 36, 0.42);
-  --modal-shadow: 0 8px 30px rgba(32, 33, 36, 0.18);
+  --modal-backdrop: rgba(32, 33, 36, 0.36);
+  --popover-backdrop: rgba(32, 33, 36, 0.08);
+  --modal-shadow: 0 14px 40px rgba(32, 33, 36, 0.22),
+    0 2px 8px rgba(32, 33, 36, 0.08);
   --omnibox-shadow: 0 1px 6px rgba(32, 33, 36, 0.14);
-  --log-console-bg: #f8f9fa;
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI",
-    Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --log-console-bg: #f4f6f8;
+  --ease-chrome: cubic-bezier(0.2, 0, 0, 1);
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", Roboto, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono",
     monospace;
 }
@@ -57,16 +61,19 @@
   --accent-fg: #202124;
   --accent-soft: rgba(138, 180, 248, 0.16);
   --icon-hover: rgba(232, 234, 237, 0.1);
+  --icon-active: rgba(232, 234, 237, 0.17);
   --status-green: #81c995;
   --status-green-bg: rgba(129, 201, 149, 0.16);
   --status-amber: #fdd663;
   --status-amber-bg: rgba(253, 214, 99, 0.16);
   --status-red: #f28b82;
   --status-red-bg: rgba(242, 139, 130, 0.16);
-  --modal-backdrop: rgba(0, 0, 0, 0.62);
-  --modal-shadow: 0 12px 36px rgba(0, 0, 0, 0.48);
+  --modal-backdrop: rgba(0, 0, 0, 0.58);
+  --popover-backdrop: rgba(0, 0, 0, 0.18);
+  --modal-shadow: 0 14px 42px rgba(0, 0, 0, 0.52),
+    0 2px 10px rgba(0, 0, 0, 0.28);
   --omnibox-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
-  --log-console-bg: #17181b;
+  --log-console-bg: #18191c;
 }
 
 * {
@@ -117,56 +124,170 @@ button {
   width: 100%;
   height: 100%;
   background: var(--chrome-page);
+  transition: background-color 160ms var(--ease-chrome),
+    color 160ms var(--ease-chrome);
 }
 
-/* ==================== Chrome Top Frame & Tab Strip ==================== */
+/* ==================== Keyframe Animations ==================== */
+@keyframes tabEnter {
+  from {
+    opacity: 0;
+    max-width: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    max-width: 216px;
+    transform: translateY(0);
+  }
+}
+
+@keyframes backdropFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modalPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes menuDropIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes paneSlideFade {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ==================== Borderless Chrome Top Frame & Tab Strip ==================== */
 .top-chrome {
   flex-shrink: 0;
   background: var(--chrome-frame);
   padding-top: env(safe-area-inset-top, 0px);
   z-index: 20;
+  transition: background-color 160ms var(--ease-chrome);
 }
 
-.tab-strip {
+.tab-strip-bar {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  height: 40px;
+  overflow: hidden;
+}
+
+.macos-traffic-spacer {
+  width: 78px;
+  height: 100%;
+  flex-shrink: 0;
+  transition: width 180ms var(--ease-chrome);
+}
+
+.macos-traffic-spacer.fullscreen {
+  width: 8px;
+}
+
+.tabs-track {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: flex-end;
+  padding: 8px 4px 0 8px;
+  overflow: hidden;
+}
+
+.tab-strip-bar.platform-macos .tabs-track {
+  padding-left: 0;
+}
+
+.tabs-list {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: calc(100% - 60px);
   display: flex;
   align-items: flex-end;
   gap: 2px;
-  height: 38px;
-  padding: 6px 8px 0;
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: none;
 }
 
-.tab-strip::-webkit-scrollbar {
+.tabs-list::-webkit-scrollbar {
   display: none;
 }
 
 .tab-item {
   position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 120px;
-  max-width: 220px;
+  flex: 1 1 200px;
+  width: 200px;
+  min-width: 40px;
+  max-width: 216px;
   height: 32px;
-  padding: 0 8px 0 11px;
-  border-radius: 8px 8px 0 0;
+  padding: 0 7px 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border-radius: 9px 9px 0 0;
   background: transparent;
   color: var(--text-secondary);
   font-size: 12px;
-  transition: background-color 0.12s ease, color 0.12s ease;
+  overflow: hidden;
   cursor: default;
+  transition: background-color 150ms var(--ease-chrome),
+    color 150ms var(--ease-chrome), max-width 150ms var(--ease-chrome),
+    min-width 150ms var(--ease-chrome), padding 150ms var(--ease-chrome),
+    opacity 130ms var(--ease-chrome), transform 130ms var(--ease-chrome);
+}
+
+.tab-item.tab-enter {
+  animation: tabEnter 180ms var(--ease-chrome);
+}
+
+.tab-item.tab-closing {
+  max-width: 0 !important;
+  min-width: 0 !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+  opacity: 0;
+  transform: scale(0.92);
+  pointer-events: none;
 }
 
 .tab-item::after {
   content: "";
   position: absolute;
-  right: -1px;
+  right: 0;
   top: 7px;
   bottom: 7px;
   width: 1px;
   background: var(--chrome-border);
   opacity: 0.85;
+  transition: opacity 120ms ease;
 }
 
 .tab-item:hover {
@@ -183,9 +304,11 @@ button {
   background: var(--chrome-toolbar);
   color: var(--text-primary);
   font-weight: 500;
+  z-index: 1;
 }
 
 .tab-favicon {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -202,13 +325,15 @@ button {
 }
 
 .tab-title {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .tab-close {
+  flex-shrink: 0;
   width: 18px;
   height: 18px;
   border-radius: 50%;
@@ -216,12 +341,14 @@ button {
   align-items: center;
   justify-content: center;
   color: var(--text-secondary);
-  opacity: 0.75;
+  opacity: 0.72;
+  transition: background-color 120ms ease, opacity 120ms ease,
+    transform 90ms var(--ease-chrome);
 }
 
 .tab-close .svg-icon {
-  width: 12px;
-  height: 12px;
+  width: 11.5px;
+  height: 11.5px;
 }
 
 .tab-close:hover {
@@ -230,21 +357,81 @@ button {
   color: var(--text-primary);
 }
 
+.tab-close:active {
+  transform: scale(0.88);
+}
+
 .tab-add-btn {
+  flex-shrink: 0;
   width: 28px;
   height: 28px;
-  margin: 0 0 2px 2px;
+  margin: 0 2px 2px 4px;
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: var(--text-secondary);
-  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease,
+    transform 90ms var(--ease-chrome);
 }
 
 .tab-add-btn:hover {
   background: var(--icon-hover);
   color: var(--text-primary);
+}
+
+.tab-add-btn:active {
+  background: var(--icon-active);
+  transform: scale(0.91);
+}
+
+.tab-drag-spacer {
+  flex: 1 1 28px;
+  min-width: 28px;
+  height: 100%;
+}
+
+/* ==================== Windows Chrome Window Caption Buttons ==================== */
+.win-caption-controls {
+  flex-shrink: 0;
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  margin-left: 2px;
+}
+
+.win-caption-btn {
+  width: 46px;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.win-caption-btn .svg-icon {
+  width: 11px;
+  height: 11px;
+}
+
+.win-caption-btn:hover {
+  background: var(--icon-hover);
+  color: var(--text-primary);
+}
+
+.win-caption-btn:active {
+  background: var(--icon-active);
+}
+
+.win-caption-btn.win-close:hover {
+  background: #e81123;
+  color: #ffffff;
+}
+
+.win-caption-btn.win-close:active {
+  background: #c50f1f;
+  color: #ffffff;
 }
 
 /* ==================== Chrome Navigation Toolbar ==================== */
@@ -256,6 +443,8 @@ button {
   padding: 0 8px;
   background: var(--chrome-toolbar);
   border-bottom: 1px solid var(--chrome-border);
+  transition: background-color 160ms var(--ease-chrome),
+    border-color 160ms var(--ease-chrome);
 }
 
 .nav-icon-btn {
@@ -268,7 +457,8 @@ button {
   justify-content: center;
   color: var(--text-secondary);
   flex-shrink: 0;
-  transition: background-color 0.12s ease, color 0.12s ease;
+  transition: background-color 120ms ease, color 120ms ease,
+    transform 90ms var(--ease-chrome);
 }
 
 .nav-icon-btn .svg-icon {
@@ -279,6 +469,16 @@ button {
 .nav-icon-btn:hover:not(:disabled) {
   background: var(--icon-hover);
   color: var(--text-primary);
+}
+
+.nav-icon-btn:active:not(:disabled) {
+  background: var(--icon-active);
+  transform: scale(0.92);
+}
+
+.nav-icon-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .nav-icon-btn:disabled {
@@ -314,8 +514,8 @@ button {
   border-radius: 999px;
   background: var(--chrome-omnibox);
   border: 1px solid transparent;
-  transition: background-color 0.12s ease, border-color 0.12s ease,
-    box-shadow 0.12s ease;
+  transition: background-color 140ms var(--ease-chrome),
+    border-color 140ms var(--ease-chrome), box-shadow 140ms var(--ease-chrome);
 }
 
 .omnibox-form:hover {
@@ -370,6 +570,8 @@ button {
   justify-content: center;
   color: var(--text-secondary);
   flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease,
+    transform 90ms var(--ease-chrome);
 }
 
 .star-btn .svg-icon {
@@ -380,6 +582,10 @@ button {
 .star-btn:hover {
   background: var(--icon-hover);
   color: var(--text-primary);
+}
+
+.star-btn:active {
+  transform: scale(0.88);
 }
 
 .star-btn.bookmarked {
@@ -400,11 +606,15 @@ button {
   background: var(--chrome-omnibox);
   color: var(--text-secondary);
   border: 1px solid var(--chrome-border);
-  transition: background-color 0.12s ease;
+  transition: background-color 130ms ease, transform 90ms var(--ease-chrome);
 }
 
 .vpn-pill:hover {
   background: var(--chrome-omnibox-hover);
+}
+
+.vpn-pill:active {
+  transform: scale(0.96);
 }
 
 .vpn-dot {
@@ -459,6 +669,8 @@ button {
   border-bottom: 1px solid var(--chrome-border);
   overflow-x: auto;
   scrollbar-width: none;
+  transition: background-color 160ms var(--ease-chrome),
+    border-color 160ms var(--ease-chrome);
 }
 
 .bookmarks-bar::-webkit-scrollbar {
@@ -471,11 +683,12 @@ button {
   align-items: center;
   gap: 6px;
   height: 24px;
-  padding: 0 8px;
+  padding: 0 9px;
   border-radius: 999px;
   color: var(--text-secondary);
   font-size: 12px;
-  transition: background-color 0.12s ease, color 0.12s ease;
+  transition: background-color 120ms ease, color 120ms ease,
+    transform 90ms var(--ease-chrome);
 }
 
 .bookmark-chip .svg-icon {
@@ -486,6 +699,11 @@ button {
 .bookmark-chip:hover {
   background: var(--icon-hover);
   color: var(--text-primary);
+}
+
+.bookmark-chip:active {
+  background: var(--icon-active);
+  transform: scale(0.95);
 }
 
 /* ==================== Reconnect Infobar (Chrome Style) ==================== */
@@ -516,6 +734,11 @@ button {
   border: 1px solid currentColor;
   font-size: 11.5px;
   font-weight: 500;
+  transition: opacity 120ms ease, transform 90ms var(--ease-chrome);
+}
+
+.banner-btn:active {
+  transform: scale(0.95);
 }
 
 /* ==================== Content Stage & Chrome New Tab Page ==================== */
@@ -529,10 +752,11 @@ button {
 .newtab-page {
   max-width: 720px;
   margin: 0 auto;
-  padding: 56px 24px 40px;
+  padding: 58px 24px 40px;
   display: flex;
   flex-direction: column;
   align-items: center;
+  animation: paneSlideFade 180ms var(--ease-chrome);
 }
 
 .ntp-wordmark {
@@ -563,6 +787,8 @@ button {
   border: 1px solid var(--chrome-border);
   box-shadow: var(--omnibox-shadow);
   margin-bottom: 32px;
+  transition: background-color 140ms var(--ease-chrome),
+    border-color 140ms var(--ease-chrome), box-shadow 140ms var(--ease-chrome);
 }
 
 .ntp-search:focus-within {
@@ -593,9 +819,9 @@ button {
 
 .ntp-shortcuts {
   width: 100%;
-  max-width: 580px;
+  max-width: 560px;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   gap: 10px;
   margin-bottom: 34px;
 }
@@ -606,12 +832,17 @@ button {
   align-items: center;
   gap: 10px;
   padding: 14px 8px;
-  border-radius: 8px;
-  transition: background-color 0.12s ease;
+  border-radius: 10px;
+  transition: background-color 130ms ease, transform 100ms var(--ease-chrome);
 }
 
 .ntp-tile:hover {
   background: var(--icon-hover);
+}
+
+.ntp-tile:active {
+  background: var(--icon-active);
+  transform: scale(0.96);
 }
 
 .ntp-tile-icon {
@@ -623,6 +854,11 @@ button {
   display: flex;
   align-items: center;
   justify-content: center;
+  transition: transform 140ms var(--ease-chrome);
+}
+
+.ntp-tile:hover .ntp-tile-icon {
+  transform: translateY(-1px);
 }
 
 .ntp-tile-icon .svg-icon {
@@ -632,7 +868,7 @@ button {
 
 .ntp-tile-title {
   width: 100%;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--text-primary);
   text-align: center;
   overflow: hidden;
@@ -642,7 +878,7 @@ button {
 
 .ntp-status-strip {
   width: 100%;
-  max-width: 580px;
+  max-width: 560px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -666,7 +902,7 @@ button {
 .primary-btn {
   height: 34px;
   padding: 0 16px;
-  border-radius: 6px;
+  border-radius: 7px;
   background: var(--accent);
   color: var(--accent-fg);
   font-size: 13px;
@@ -675,11 +911,16 @@ button {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  transition: background-color 0.12s ease, opacity 0.12s ease;
+  transition: background-color 120ms ease, opacity 120ms ease,
+    transform 90ms var(--ease-chrome);
 }
 
 .primary-btn:hover:not(:disabled) {
   background: var(--accent-hover);
+}
+
+.primary-btn:active:not(:disabled) {
+  transform: scale(0.96);
 }
 
 .primary-btn:disabled {
@@ -690,7 +931,7 @@ button {
 .secondary-btn {
   height: 34px;
   padding: 0 14px;
-  border-radius: 6px;
+  border-radius: 7px;
   background: transparent;
   border: 1px solid var(--chrome-border);
   color: var(--text-primary);
@@ -700,11 +941,16 @@ button {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  transition: background-color 0.12s ease;
+  transition: background-color 120ms ease, transform 90ms var(--ease-chrome);
 }
 
 .secondary-btn:hover:not(:disabled) {
   background: var(--icon-hover);
+}
+
+.secondary-btn:active:not(:disabled) {
+  background: var(--icon-active);
+  transform: scale(0.96);
 }
 
 .text-link-btn {
@@ -714,14 +960,19 @@ button {
   font-size: 12px;
   color: var(--accent);
   padding: 4px 6px;
-  border-radius: 4px;
+  border-radius: 5px;
+  transition: background-color 120ms ease, transform 90ms var(--ease-chrome);
 }
 
 .text-link-btn:hover {
   background: var(--accent-soft);
 }
 
-/* ==================== Modals & Dialogs (Clean Chrome Card) ==================== */
+.text-link-btn:active {
+  transform: scale(0.96);
+}
+
+/* ==================== Modals, Terminal Hub & Three-Dots Menu ==================== */
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -733,22 +984,55 @@ button {
   padding: 16px;
 }
 
+.modal-backdrop.animate-in {
+  animation: backdropFadeIn 150ms ease-out;
+}
+
+.modal-backdrop.popover-backdrop {
+  background: var(--popover-backdrop);
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: 86px 10px 16px;
+}
+
 .modal-card {
   width: 100%;
-  max-width: 440px;
+  max-width: 450px;
   max-height: calc(100vh - 36px);
   overflow-y: auto;
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--chrome-elevated);
   border: 1px solid var(--chrome-border);
-  padding: 22px 24px;
+  padding: 20px 22px;
   box-shadow: var(--modal-shadow);
+}
+
+.modal-backdrop.animate-in .modal-card {
+  animation: modalPopIn 180ms var(--ease-chrome);
 }
 
 .modal-card.wide {
   max-width: 780px;
   display: flex;
   flex-direction: column;
+}
+
+.menu-popover-card {
+  width: 380px;
+  max-width: calc(100vw - 20px);
+  max-height: calc(100vh - 104px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  background: var(--chrome-elevated);
+  border: 1px solid var(--chrome-border);
+  padding: 14px 16px;
+  box-shadow: var(--modal-shadow);
+  transform-origin: top right;
+}
+
+.modal-backdrop.animate-in .menu-popover-card {
+  animation: menuDropIn 160ms var(--ease-chrome);
 }
 
 .modal-header-row {
@@ -769,7 +1053,77 @@ button {
   font-size: 12.5px;
   color: var(--text-secondary);
   line-height: 1.5;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
+}
+
+/* ==================== Terminal Hub Animated Tab Switcher ==================== */
+.pane-tabs {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--chrome-surface);
+  border: 1px solid var(--chrome-border);
+  margin: 6px 0 14px;
+}
+
+.pane-tabs-indicator {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc(50% - 3px);
+  border-radius: 6px;
+  background: var(--chrome-elevated);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+  transition: transform 200ms var(--ease-chrome);
+  pointer-events: none;
+}
+
+.pane-tabs[data-active-pane="logs"] .pane-tabs-indicator {
+  transform: translateX(100%);
+}
+
+.pane-tab-btn {
+  position: relative;
+  z-index: 1;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  border-radius: 6px;
+  transition: color 150ms ease;
+}
+
+.pane-tab-btn .svg-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.pane-tab-btn.active {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.pane-badge {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--status-red);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+}
+
+.terminal-pane-body.animate-pane {
+  animation: paneSlideFade 160ms var(--ease-chrome);
 }
 
 .fixed-server-box {
@@ -777,10 +1131,10 @@ button {
   align-items: center;
   justify-content: space-between;
   padding: 9px 12px;
-  border-radius: 6px;
+  border-radius: 7px;
   background: var(--chrome-surface);
   border: 1px solid var(--chrome-border);
-  margin-bottom: 14px;
+  margin-bottom: 12px;
   font-size: 12px;
   color: var(--text-secondary);
 }
@@ -815,12 +1169,13 @@ button {
   width: 100%;
   height: 36px;
   padding: 0 11px;
-  border-radius: 6px;
+  border-radius: 7px;
   border: 1px solid var(--chrome-border);
   background: var(--chrome-page);
   color: var(--text-primary);
   font-size: 13.5px;
   outline: none;
+  transition: border-color 130ms ease, box-shadow 130ms ease;
 }
 
 .field-input:focus {
@@ -855,7 +1210,7 @@ button {
   align-items: flex-start;
   gap: 8px;
   padding: 9px 12px;
-  border-radius: 6px;
+  border-radius: 7px;
   background: var(--status-red-bg);
   color: var(--status-red);
   font-size: 12.5px;
@@ -886,7 +1241,7 @@ button {
   align-items: center;
   justify-content: center;
   padding: 12px;
-  border-radius: 6px;
+  border-radius: 7px;
   background: #ffffff;
   border: 1px solid var(--chrome-border);
   margin-bottom: 12px;
@@ -897,7 +1252,7 @@ button {
   object-fit: contain;
 }
 
-/* ==================== Settings Rows & Theme Segmented Switch ==================== */
+/* ==================== Drawer Rows & Three-Dots Menu Sections ==================== */
 .drawer-list {
   display: flex;
   flex-direction: column;
@@ -922,10 +1277,26 @@ button {
   border-bottom: none;
 }
 
+.menu-section-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--chrome-border);
+  margin-bottom: 12px;
+}
+
+.menu-section-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
 .theme-segmented {
   display: inline-flex;
   border: 1px solid var(--chrome-border);
-  border-radius: 6px;
+  border-radius: 7px;
   overflow: hidden;
   background: var(--chrome-page);
 }
@@ -939,6 +1310,7 @@ button {
   font-size: 12px;
   color: var(--text-secondary);
   border-right: 1px solid var(--chrome-border);
+  transition: background-color 140ms ease, color 140ms ease;
 }
 
 .theme-seg-btn:last-child {
@@ -950,10 +1322,175 @@ button {
   height: 13.5px;
 }
 
+.theme-seg-btn:hover:not(.active) {
+  background: var(--icon-hover);
+  color: var(--text-primary);
+}
+
 .theme-seg-btn.active {
   background: var(--accent-soft);
   color: var(--accent);
   font-weight: 500;
+}
+
+/* ==================== Browsing History in Three-Dots Menu ==================== */
+.history-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.history-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.history-title-group .svg-icon {
+  width: 15px;
+  height: 15px;
+  color: var(--accent);
+}
+
+.history-search-box {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--chrome-border);
+  background: var(--chrome-page);
+  margin-bottom: 8px;
+  transition: border-color 130ms ease;
+}
+
+.history-search-box:focus-within {
+  border-color: var(--accent);
+}
+
+.history-search-box .svg-icon {
+  width: 14px;
+  height: 14px;
+  color: var(--text-muted);
+}
+
+.history-search-box input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+}
+
+.history-list-box {
+  flex: 1;
+  min-height: 140px;
+  max-height: 320px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-right: 2px;
+}
+
+.history-empty {
+  padding: 28px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.history-item-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.history-item-row:hover {
+  background: var(--icon-hover);
+}
+
+.history-item-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--chrome-surface);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.history-item-icon.campus {
+  color: var(--accent);
+}
+
+.history-item-icon .svg-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.history-item-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.history-item-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-item-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-remove-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  opacity: 0.65;
+  transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+
+.history-remove-btn .svg-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.history-item-row:hover .history-remove-btn {
+  opacity: 1;
+}
+
+.history-remove-btn:hover {
+  background: var(--icon-active);
+  color: var(--status-red);
 }
 
 /* ==================== Diagnostic Logs Console ==================== */
@@ -980,6 +1517,12 @@ button {
   font-size: 12px;
   color: var(--text-secondary);
   background: var(--chrome-surface);
+  transition: background-color 120ms ease, border-color 120ms ease,
+    color 120ms ease, transform 90ms var(--ease-chrome);
+}
+
+.log-filter-btn:active {
+  transform: scale(0.95);
 }
 
 .log-filter-btn.active {
@@ -991,7 +1534,7 @@ button {
 
 .log-search-input {
   height: 28px;
-  min-width: 180px;
+  min-width: 185px;
   padding: 0 10px;
   border-radius: 6px;
   border: 1px solid var(--chrome-border);
@@ -999,6 +1542,7 @@ button {
   color: var(--text-primary);
   font-size: 12px;
   outline: none;
+  transition: border-color 130ms ease;
 }
 
 .log-search-input:focus {
@@ -1029,6 +1573,7 @@ button {
   font-family: var(--font-mono);
   font-size: 11.5px;
   line-height: 1.55;
+  overflow-anchor: none;
 }
 
 .log-line {
@@ -1084,7 +1629,7 @@ button {
 }
 
 @media (max-width: 720px) {
-  .tab-strip,
+  .tab-strip-bar,
   .bookmarks-bar,
   .desktop-only {
     display: none !important;
@@ -1100,6 +1645,10 @@ button {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .modal-backdrop.popover-backdrop {
+    padding-top: 56px;
   }
 
   .mobile-bottom-bar {

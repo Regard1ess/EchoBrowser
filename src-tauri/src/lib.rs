@@ -4,7 +4,9 @@ pub mod tabs;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use echo_core::{BookmarkItem, EchoStatusSnapshot, EchoVpnManager, RoutingMode, VpnUiPhase};
+use echo_core::{
+    BookmarkItem, EchoStatusSnapshot, EchoVpnManager, HistoryItem, RoutingMode, VpnUiPhase,
+};
 use logging::{EchoLogStore, LogsSnapshotPayload};
 use serde::Serialize;
 use tabs::{BrowserTabsController, DownloadRecord, TabsStatePayload};
@@ -21,6 +23,12 @@ pub struct EchoAppState {
     pub log_store: Arc<EchoLogStore>,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub struct WindowStatePayload {
+    pub is_maximized: bool,
+    pub is_fullscreen: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct BootstrapPayload {
     pub platform: &'static str,
@@ -29,8 +37,10 @@ pub struct BootstrapPayload {
     pub status: EchoStatusSnapshot,
     pub tabs_state: TabsStatePayload,
     pub bookmarks: Vec<BookmarkItem>,
+    pub history: Vec<HistoryItem>,
     pub downloads: Vec<DownloadRecord>,
     pub log_file_path: String,
+    pub window_state: WindowStatePayload,
 }
 
 fn current_platform_name() -> &'static str {
@@ -61,8 +71,24 @@ fn default_platform_proxy_mechanism() -> &'static str {
     }
 }
 
+fn query_window_state(app: &AppHandle) -> WindowStatePayload {
+    #[cfg(desktop)]
+    if let Some(window) = app.get_window("main") {
+        return WindowStatePayload {
+            is_maximized: window.is_maximized().unwrap_or(false),
+            is_fullscreen: window.is_fullscreen().unwrap_or(false),
+        };
+    }
+    #[cfg(not(desktop))]
+    let _ = app;
+    WindowStatePayload::default()
+}
+
 #[tauri::command]
-async fn echo_bootstrap(state: State<'_, EchoAppState>) -> Result<BootstrapPayload, String> {
+async fn echo_bootstrap(
+    app: AppHandle,
+    state: State<'_, EchoAppState>,
+) -> Result<BootstrapPayload, String> {
     let status = state.vpn.status_snapshot().await;
     let tabs_state = state.tabs.snapshot();
     let bookmarks = state
@@ -70,6 +96,11 @@ async fn echo_bootstrap(state: State<'_, EchoAppState>) -> Result<BootstrapPaylo
         .bookmarks()
         .list()
         .map_err(|e| format!("读取书签失败: {e}"))?;
+    let history = state
+        .vpn
+        .history()
+        .list()
+        .map_err(|e| format!("读取历史记录失败: {e}"))?;
     let downloads = state.tabs.downloads_snapshot();
     let proxy_mechanism = state
         .proxy_mechanism
@@ -77,6 +108,7 @@ async fn echo_bootstrap(state: State<'_, EchoAppState>) -> Result<BootstrapPaylo
         .map(|g| g.clone())
         .unwrap_or_else(|_| default_platform_proxy_mechanism().to_string());
     let log_file_path = state.log_store.snapshot(None, Some(1)).log_file_path;
+    let window_state = query_window_state(&app);
 
     Ok(BootstrapPayload {
         platform: current_platform_name(),
@@ -85,8 +117,10 @@ async fn echo_bootstrap(state: State<'_, EchoAppState>) -> Result<BootstrapPaylo
         status,
         tabs_state,
         bookmarks,
+        history,
         downloads,
         log_file_path,
+        window_state,
     })
 }
 
@@ -147,7 +181,6 @@ async fn echo_set_routing_mode(
     state: State<'_, EchoAppState>,
     mode: RoutingMode,
 ) -> Result<EchoStatusSnapshot, String> {
-    info!("切换路由分流模式: {:?}", mode);
     state.vpn.set_routing_mode(mode).await?;
     Ok(state.vpn.status_snapshot().await)
 }
@@ -271,6 +304,84 @@ async fn echo_bookmark_remove(
 }
 
 #[tauri::command]
+async fn echo_history_list(state: State<'_, EchoAppState>) -> Result<Vec<HistoryItem>, String> {
+    state
+        .vpn
+        .history()
+        .list()
+        .map_err(|e| format!("读取历史记录失败: {e}"))
+}
+
+#[tauri::command]
+async fn echo_history_remove(
+    app: AppHandle,
+    state: State<'_, EchoAppState>,
+    id_or_url: String,
+) -> Result<Vec<HistoryItem>, String> {
+    let items = state
+        .vpn
+        .history()
+        .remove(&id_or_url)
+        .map_err(|e| format!("删除历史记录失败: {e}"))?;
+    let _ = app.emit("echo://history-updated", &items);
+    Ok(items)
+}
+
+#[tauri::command]
+async fn echo_history_clear(
+    app: AppHandle,
+    state: State<'_, EchoAppState>,
+) -> Result<Vec<HistoryItem>, String> {
+    let items = state
+        .vpn
+        .history()
+        .clear()
+        .map_err(|e| format!("清空历史记录失败: {e}"))?;
+    let _ = app.emit("echo://history-updated", &items);
+    Ok(items)
+}
+
+#[tauri::command]
+async fn echo_window_control(
+    app: AppHandle,
+    action: String,
+) -> Result<WindowStatePayload, String> {
+    #[cfg(desktop)]
+    if let Some(window) = app.get_window("main") {
+        match action.as_str() {
+            "minimize" => {
+                window.minimize().map_err(|e| e.to_string())?;
+            }
+            "toggle_maximize" => {
+                if window.is_maximized().unwrap_or(false) {
+                    window.unmaximize().map_err(|e| e.to_string())?;
+                } else {
+                    window.maximize().map_err(|e| e.to_string())?;
+                }
+            }
+            "close" => {
+                window.close().map_err(|e| e.to_string())?;
+            }
+            "drag" => {
+                let _ = window.start_dragging();
+            }
+            other => return Err(format!("不支持的窗口操作: {other}")),
+        }
+    }
+    #[cfg(not(desktop))]
+    let _ = &action;
+
+    let ws = query_window_state(&app);
+    let _ = app.emit("echo://window-state", &ws);
+    Ok(ws)
+}
+
+#[tauri::command]
+async fn echo_window_state(app: AppHandle) -> Result<WindowStatePayload, String> {
+    Ok(query_window_state(&app))
+}
+
+#[tauri::command]
 async fn echo_get_logs(
     state: State<'_, EchoAppState>,
     level: Option<String>,
@@ -294,13 +405,12 @@ async fn echo_export_diagnostic_report(state: State<'_, EchoAppState>) -> Result
         .map(|g| g.clone())
         .unwrap_or_else(|_| default_platform_proxy_mechanism().to_string());
     let summary = format!(
-        "运行平台: {} ({})\n代理机制: {}\n本地代理: HTTP={} | SOCKS5={}\n分流模式: {:?}\nVPN 状态: {:?}\n流量统计: 隧道连接={} 直连连接={} 上行={}B 下行={}B\n打开标签页数: {}",
+        "运行平台: {} ({})\n代理机制: {}\n本地代理: HTTP={} | SOCKS5={}\n分流模式: 校内走代理 / 校外直连\nVPN 状态: {:?}\n流量统计: 隧道连接={} 直连连接={} 上行={}B 下行={}B\n打开标签页数: {}",
         current_platform_name(),
         std::env::consts::ARCH,
         mechanism,
         status.http_proxy_url,
         status.socks5_proxy_url,
-        status.routing_mode,
         status.vpn,
         status.traffic.vpn_connections,
         status.traffic.direct_connections,
@@ -362,11 +472,27 @@ pub fn run() {
 
             #[cfg(desktop)]
             {
-                let window = tauri::window::WindowBuilder::new(app, "main")
-                    .title("EchoBrowser")
-                    .inner_size(1280.0, 840.0)
-                    .min_inner_size(860.0, 560.0)
-                    .build()?;
+                let mut win_cfg = tauri::utils::config::WindowConfig {
+                    label: "main".to_string(),
+                    title: "EchoBrowser".to_string(),
+                    width: 1280.0,
+                    height: 840.0,
+                    min_width: Some(860.0),
+                    min_height: Some(560.0),
+                    shadow: true,
+                    ..Default::default()
+                };
+                if cfg!(target_os = "macos") {
+                    win_cfg.decorations = true;
+                    win_cfg.hidden_title = true;
+                    win_cfg.title_bar_style = tauri::TitleBarStyle::Overlay;
+                    win_cfg.traffic_light_position =
+                        Some(tauri::utils::config::LogicalPosition { x: 14.0, y: 18.0 });
+                } else {
+                    win_cfg.decorations = false;
+                }
+
+                let window = tauri::window::WindowBuilder::from_config(app, &win_cfg)?.build()?;
 
                 let chrome_builder = tauri::webview::WebviewBuilder::new(
                     "chrome",
@@ -377,7 +503,7 @@ pub fn run() {
                     tauri::LogicalPosition::new(0.0, 0.0),
                     tauri::LogicalSize::new(1280.0, 840.0),
                 )?;
-                info!("桌面主窗口与 Chrome UI WebView 创建完成");
+                info!("桌面无边框主窗口与 Chrome UI WebView 创建完成");
             }
 
             #[cfg(mobile)]
@@ -426,7 +552,12 @@ pub fn run() {
             });
 
             let prefs = vpn.vault().load_preferences().unwrap_or_default();
-            let tabs = BrowserTabsController::new(http_port, socks5_port, &prefs.homepage);
+            let tabs = BrowserTabsController::new(
+                http_port,
+                socks5_port,
+                &prefs.homepage,
+                vpn.history().clone(),
+            );
 
             #[cfg(desktop)]
             if let Some(window) = app.get_window("main") {
@@ -435,6 +566,8 @@ pub fn run() {
                 window.on_window_event(move |event| match event {
                     WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                         tabs_for_ev.sync_layout(&handle_for_ev);
+                        let ws = query_window_state(&handle_for_ev);
+                        let _ = handle_for_ev.emit("echo://window-state", &ws);
                     }
                     _ => {}
                 });
@@ -495,6 +628,11 @@ pub fn run() {
             echo_mobile_sync_tab,
             echo_bookmark_upsert,
             echo_bookmark_remove,
+            echo_history_list,
+            echo_history_remove,
+            echo_history_clear,
+            echo_window_control,
+            echo_window_state,
             echo_get_logs,
             echo_clear_logs,
             echo_export_diagnostic_report,
