@@ -311,12 +311,68 @@ impl HistoryStore {
     }
 }
 
+fn is_cjk_period_url_host(candidate_host_port: &str) -> bool {
+    let bare_host = candidate_host_port
+        .split_once(':')
+        .map(|(h, _)| h)
+        .unwrap_or(candidate_host_port);
+    if bare_host.is_empty() {
+        return false;
+    }
+    if bare_host.eq_ignore_ascii_case("localhost") || bare_host.parse::<Ipv4Addr>().is_ok() {
+        return true;
+    }
+    if !bare_host.contains('.') || bare_host.starts_with('.') || bare_host.ends_with('.') {
+        return false;
+    }
+    let labels: Vec<&str> = bare_host.split('.').collect();
+    if labels.len() < 2
+        || labels.iter().any(|l| {
+            l.is_empty() || !l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+    {
+        return false;
+    }
+    let tld = labels.last().copied().unwrap_or_default();
+    (tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic()))
+        || tld.to_ascii_lowercase().starts_with("xn--")
+}
+
+fn normalize_cjk_period_if_url(trimmed: &str) -> String {
+    if !trimmed.contains('。') || trimmed.contains(char::is_whitespace) {
+        return trimmed.to_string();
+    }
+
+    for scheme in ["http://", "https://"] {
+        if let Some(rest) = trimmed.strip_prefix(scheme) {
+            let split_idx = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            let (host_port, tail) = rest.split_at(split_idx);
+            let converted_host = host_port.replace('。', ".");
+            if is_cjk_period_url_host(&converted_host) {
+                return format!("{scheme}{converted_host}{tail}");
+            }
+            return trimmed.to_string();
+        }
+    }
+
+    let split_idx = trimmed.find(['/', '?', '#']).unwrap_or(trimmed.len());
+    let (host_port, tail) = trimmed.split_at(split_idx);
+    let converted_host = host_port.replace('。', ".");
+    if is_cjk_period_url_host(&converted_host) {
+        return format!("{converted_host}{tail}");
+    }
+
+    trimmed.to_string()
+}
+
 /// Convert omnibox user input (URL, domain, intranet IP:port, or search query) into a valid target URL.
 pub fn normalize_navigation_input(input: &str) -> String {
-    let trimmed = input.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("echo://newtab") {
+    let trimmed_raw = input.trim();
+    if trimmed_raw.is_empty() || trimmed_raw.eq_ignore_ascii_case("echo://newtab") {
         return "echo://newtab".to_string();
     }
+    let normalized_cjk = normalize_cjk_period_if_url(trimmed_raw);
+    let trimmed = normalized_cjk.as_str();
     if trimmed.starts_with("http://")
         || trimmed.starts_with("https://")
         || trimmed.starts_with("echo://")
@@ -402,6 +458,22 @@ mod tests {
         assert_eq!(
             normalize_navigation_input("应技大选课时间"),
             "https://cn.bing.com/search?q=%E5%BA%94%E6%8A%80%E5%A4%A7%E9%80%89%E8%AF%BE%E6%97%B6%E9%97%B4"
+        );
+        assert_eq!(
+            normalize_navigation_input("jwxt。sit。edu。cn"),
+            "https://jwxt.sit.edu.cn"
+        );
+        assert_eq!(
+            normalize_navigation_input("10。1。20。15:8080/login"),
+            "http://10.1.20.15:8080/login"
+        );
+        assert_eq!(
+            normalize_navigation_input("https://jwxt。sit。edu。cn/jwglxt"),
+            "https://jwxt.sit.edu.cn/jwglxt"
+        );
+        assert_eq!(
+            normalize_navigation_input("应技大选课时间。"),
+            "https://cn.bing.com/search?q=%E5%BA%94%E6%8A%80%E5%A4%A7%E9%80%89%E8%AF%BE%E6%97%B6%E9%97%B4%E3%80%82"
         );
     }
 

@@ -96,6 +96,7 @@ export class EchoBrowserController {
 
   private terminalPane: TerminalPane = "connection";
   private shouldAnimateTerminalPane = false;
+  private terminalPaneTransition: "zoom-in" | "zoom-out" | null = null;
   private lastAnimatedOverlay: ActiveOverlay = null;
   private lastCreatedTabId: string | null = null;
 
@@ -325,7 +326,8 @@ export class EchoBrowserController {
 
       if (
         nextStatus.vpn.phase === "connected" &&
-        this.activeOverlay === "login"
+        this.activeOverlay === "login" &&
+        (prevPhase !== "connected" || this.loginForm.submitting)
       ) {
         this.openOverlay(null);
         this.loginForm.submitting = false;
@@ -556,7 +558,7 @@ export class EchoBrowserController {
       const vpn = this.status.vpn;
       ntpGateway.textContent =
         vpn.phase === "connected"
-          ? `已连接 ${this.status.server_url} (${vpn.client_ip})`
+          ? `已连接 ${this.status.server_url}`
           : `未连接校园内网（网关 ${this.status.server_url}）`;
     }
 
@@ -1158,7 +1160,21 @@ export class EchoBrowserController {
         </header>
 
         <main class="content-stage">
-          ${tab.url === "echo://newtab" ? this.renderNewTabDashboard() : ""}
+          ${
+            tab.url === "echo://newtab"
+              ? this.renderNewTabDashboard()
+              : this.activeOverlay !== null
+                ? `
+                  <div class="paused-page-placeholder">
+                    <div class="paused-page-icon">${icons.globe}</div>
+                    <div class="paused-page-title">${escapeHtml(
+                      tab.title || tab.url
+                    )}</div>
+                    <div class="paused-page-url">${escapeHtml(tab.url)}</div>
+                  </div>
+                `
+                : ""
+          }
         </main>
 
         <footer id="mobile-bottom-bar" class="mobile-bottom-bar">
@@ -1188,6 +1204,7 @@ export class EchoBrowserController {
 
     this.lastAnimatedOverlay = this.activeOverlay;
     this.shouldAnimateTerminalPane = false;
+    this.terminalPaneTransition = null;
 
     this.bindEvents();
 
@@ -1221,7 +1238,7 @@ export class EchoBrowserController {
     const vpn = this.status.vpn;
     switch (vpn.phase) {
       case "connected":
-        return `校内已连 · ${vpn.client_ip}`;
+        return "已连接校园 VPN";
       case "connecting":
         return "连接中…";
       case "awaiting_captcha":
@@ -1278,7 +1295,7 @@ export class EchoBrowserController {
             ${icons.shield}
             <span id="ntp-gateway-summary">${
               isConnected
-                ? `已连接 ${this.status.server_url} (${vpn.client_ip})`
+                ? `已连接 ${this.status.server_url}`
                 : `未连接校园内网（网关 ${this.status.server_url}）`
             }</span>
           </span>
@@ -1354,17 +1371,20 @@ export class EchoBrowserController {
         this.loginForm.username === this.status.vpn.saved_username;
 
       return `
-        <div class="modal-backdrop ${backdropAnimClass}" id="login-modal">
+        <div class="modal-backdrop ${backdropAnimClass}" id="login-modal" data-close-backdrop="true">
           <div class="modal-card">
             <div class="modal-header-row">
               <h2 class="modal-title">连接上海应技大校园内网</h2>
+              <button type="button" id="btn-close-overlay" class="nav-icon-btn" title="关闭">${
+                icons.close
+              }</button>
             </div>
             <p class="modal-desc">
               输入学号/工号与密码登录校园网 VPN。断线后自动在后台重连，关闭浏览器即自动退出。
             </p>
 
             <div class="fixed-server-box">
-              <span>VPN 服务端（固定）</span>
+              <span>VPN 服务端</span>
               <span class="fixed-server-url">${icons.lock}<span>https://vpn1.sit.edu.cn</span></span>
             </div>
 
@@ -1470,12 +1490,18 @@ export class EchoBrowserController {
       const paneAnimClass = this.shouldAnimateTerminalPane
         ? "animate-pane"
         : "";
+      const cardZoomClass =
+        this.terminalPaneTransition === "zoom-in"
+          ? "pane-zoom-in"
+          : this.terminalPaneTransition === "zoom-out"
+            ? "pane-zoom-out"
+            : "";
 
       return `
         <div class="modal-backdrop ${backdropAnimClass}" id="terminal-modal" data-close-backdrop="true">
           <div class="modal-card ${
             this.terminalPane === "logs" ? "wide" : ""
-          }">
+          } ${cardZoomClass}">
             <div class="modal-header-row">
               <h2 class="modal-title">内网连接与诊断终端</h2>
               <button type="button" id="btn-close-overlay" class="nav-icon-btn" title="关闭">${
@@ -1527,7 +1553,7 @@ export class EchoBrowserController {
                 ? `
               <div class="terminal-pane-body ${paneAnimClass}" id="terminal-pane-connection">
                 <div class="fixed-server-box">
-                  <span>VPN 服务端（固定）</span>
+                  <span>VPN 服务端</span>
                   <span class="fixed-server-url">${icons.lock}<span>https://vpn1.sit.edu.cn</span></span>
                 </div>
 
@@ -1963,16 +1989,36 @@ export class EchoBrowserController {
     // Omnibox (IME-safe: never re-renders while typing)
     const omniboxInput =
       this.root.querySelector<HTMLInputElement>("#omnibox-input");
+    const syncOmniboxCjkPeriod = () => {
+      if (!omniboxInput) return;
+      const converted = normalizeOmniboxCjkPeriod(omniboxInput.value);
+      if (converted !== omniboxInput.value) {
+        const selStart = omniboxInput.selectionStart;
+        const selEnd = omniboxInput.selectionEnd;
+        omniboxInput.value = converted;
+        if (selStart !== null && selEnd !== null) {
+          try {
+            omniboxInput.setSelectionRange(selStart, selEnd);
+          } catch {
+            // ignore selection errors
+          }
+        }
+      }
+      this.omniboxDraft = omniboxInput.value;
+    };
     omniboxInput?.addEventListener("input", (ev) => {
       if ((ev as InputEvent).isComposing || this.isImeComposing) return;
-      this.omniboxDraft = omniboxInput.value;
+      syncOmniboxCjkPeriod();
+    });
+    omniboxInput?.addEventListener("compositionend", () => {
+      syncOmniboxCjkPeriod();
     });
     this.root
       .querySelector<HTMLFormElement>("#omnibox-form")
       ?.addEventListener("submit", (ev) => {
         ev.preventDefault();
         if (this.isImeComposing) return;
-        const val = omniboxInput?.value.trim() ?? "";
+        const val = normalizeOmniboxCjkPeriod(omniboxInput?.value.trim() ?? "");
         if (!val) return;
         this.omniboxDraft = null;
         omniboxInput?.blur();
@@ -1992,7 +2038,7 @@ export class EchoBrowserController {
         const input = this.root.querySelector<HTMLInputElement>(
           "#hero-search-input"
         );
-        const val = input?.value.trim() ?? "";
+        const val = normalizeOmniboxCjkPeriod(input?.value.trim() ?? "");
         if (!val) return;
         void echoApi.navigateTab(tab.id, val).then(async (next) => {
           this.tabsState = next;
@@ -2070,8 +2116,15 @@ export class EchoBrowserController {
         btn.addEventListener("click", () => {
           const pane = btn.dataset.terminalPane as TerminalPane | undefined;
           if (!pane || pane === this.terminalPane) return;
+          const prevPane = this.terminalPane;
           this.terminalPane = pane;
           this.shouldAnimateTerminalPane = true;
+          this.terminalPaneTransition =
+            prevPane === "connection" && pane === "logs"
+              ? "zoom-in"
+              : prevPane === "logs" && pane === "connection"
+                ? "zoom-out"
+                : null;
           this.logCopyNotice = "";
           this.render();
           if (pane === "logs") {
@@ -2327,6 +2380,9 @@ export class EchoBrowserController {
 
     // Terminal Connection Pane actions
     bindNav("#btn-open-login-panel", () => {
+      if (this.status.vpn.phase === "connected" && !this.loginForm.username) {
+        this.loginForm.username = this.status.vpn.username;
+      }
       this.openOverlay("login");
       this.render();
     });
@@ -2353,6 +2409,63 @@ export class EchoBrowserController {
   public hasDismissedInitialLogin(): boolean {
     return this.loginDismissedOnce;
   }
+}
+
+function isCjkPeriodUrlHost(candidateHostPort: string): boolean {
+  const colonIdx = candidateHostPort.indexOf(":");
+  const bareHost =
+    colonIdx >= 0 ? candidateHostPort.slice(0, colonIdx) : candidateHostPort;
+  if (!bareHost) return false;
+  if (bareHost.toLowerCase() === "localhost") return true;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(bareHost)) {
+    return bareHost
+      .split(".")
+      .every((octet) => Number(octet) >= 0 && Number(octet) <= 255);
+  }
+  if (!bareHost.includes(".") || bareHost.startsWith(".") || bareHost.endsWith(".")) {
+    return false;
+  }
+  const labels = bareHost.split(".");
+  if (
+    labels.length < 2 ||
+    labels.some((l) => !l || !/^[a-zA-Z0-9-]+$/.test(l))
+  ) {
+    return false;
+  }
+  const tld = labels[labels.length - 1] ?? "";
+  return (
+    (tld.length >= 2 && /^[a-zA-Z]+$/.test(tld)) ||
+    tld.toLowerCase().startsWith("xn--")
+  );
+}
+
+export function normalizeOmniboxCjkPeriod(raw: string): string {
+  if (!raw.includes("。") || /\s/.test(raw)) {
+    return raw;
+  }
+  for (const scheme of ["http://", "https://"]) {
+    if (raw.startsWith(scheme)) {
+      const rest = raw.slice(scheme.length);
+      const match = rest.match(/[/?#]/);
+      const splitIdx = match?.index ?? rest.length;
+      const hostPort = rest.slice(0, splitIdx);
+      const tail = rest.slice(splitIdx);
+      const convertedHost = hostPort.replace(/。/g, ".");
+      if (isCjkPeriodUrlHost(convertedHost)) {
+        return `${scheme}${convertedHost}${tail}`;
+      }
+      return raw;
+    }
+  }
+  const match = raw.match(/[/?#]/);
+  const splitIdx = match?.index ?? raw.length;
+  const hostPort = raw.slice(0, splitIdx);
+  const tail = raw.slice(splitIdx);
+  const convertedHost = hostPort.replace(/。/g, ".");
+  if (isCjkPeriodUrlHost(convertedHost)) {
+    return `${convertedHost}${tail}`;
+  }
+  return raw;
 }
 
 function escapeHtml(raw: string): string {

@@ -3,6 +3,7 @@ import {
   EchoBrowserController,
   formatBytes,
   isLikelySitCampusUrl,
+  normalizeOmniboxCjkPeriod,
 } from "./app";
 import { echoApi, resetMockStateForTests } from "./ipc";
 
@@ -313,5 +314,81 @@ describe("EchoBrowser Borderless Chrome UI, History, Terminal Hub, IME & Log Scr
     );
     await new Promise((r) => setTimeout(r, 20));
     expect(root.querySelector("#downloads-modal")).not.toBeNull();
+  });
+
+  it("converts CJK period 。 to . in omnibox when input is URL format", async () => {
+    expect(normalizeOmniboxCjkPeriod("jwxt。sit。edu。cn")).toBe(
+      "jwxt.sit.edu.cn"
+    );
+    expect(normalizeOmniboxCjkPeriod("10。1。20。15:8080/login")).toBe(
+      "10.1.20.15:8080/login"
+    );
+    expect(normalizeOmniboxCjkPeriod("https://jwxt。sit。edu。cn/jwglxt")).toBe(
+      "https://jwxt.sit.edu.cn/jwglxt"
+    );
+    expect(normalizeOmniboxCjkPeriod("应技大选课时间。")).toBe(
+      "应技大选课时间。"
+    );
+
+    document.body.innerHTML = `<div id="app"></div>`;
+    const root = document.getElementById("app")!;
+    const controller = new EchoBrowserController(root);
+    await controller.mount();
+    root.querySelector<HTMLButtonElement>("#btn-login-skip")?.click();
+
+    const omnibox = root.querySelector<HTMLInputElement>("#omnibox-input")!;
+    omnibox.value = "jwxt。sit。edu。cn";
+    omnibox.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    expect(omnibox.value).toBe("jwxt.sit.edu.cn");
+  });
+
+  it("animates terminal modal zoom-in/zoom-out on pane switch, keeps login modal closable, and hides IP in connected status", async () => {
+    document.body.innerHTML = `<div id="app"></div>`;
+    const root = document.getElementById("app")!;
+    const controller = new EchoBrowserController(root);
+    await controller.mount();
+
+    // Login in mock mode -> becomes connected
+    const userInput = root.querySelector<HTMLInputElement>("#login-username")!;
+    const pwdInput = root.querySelector<HTMLInputElement>("#login-password")!;
+    userInput.value = "2110400101";
+    pwdInput.value = "secret";
+    root
+      .querySelector<HTMLFormElement>("#vpn-login-form")
+      ?.dispatchEvent(new Event("submit", { cancelable: true }));
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Connected status pill shows "已连接校园 VPN" without IP address
+    const vpnPill = root.querySelector("#btn-vpn-pill");
+    expect(vpnPill?.textContent).toContain("已连接校园 VPN");
+    expect(vpnPill?.textContent).not.toContain("10.251.12.34");
+
+    // Open terminal hub -> switch connection -> logs (zoom-in) -> connection (zoom-out)
+    root.querySelector<HTMLButtonElement>("#btn-terminal")?.click();
+    expect(root.querySelector("#terminal-modal")?.textContent).toContain("VPN 服务端");
+    expect(root.querySelector("#terminal-modal")?.textContent).not.toContain("VPN 服务端（固定）");
+
+    root
+      .querySelector<HTMLButtonElement>('[data-terminal-pane="logs"]')
+      ?.click();
+    expect(
+      root.querySelector("#terminal-modal .modal-card")?.classList.contains("pane-zoom-in")
+    ).toBe(true);
+
+    root
+      .querySelector<HTMLButtonElement>('[data-terminal-pane="connection"]')
+      ?.click();
+    expect(
+      root.querySelector("#terminal-modal .modal-card")?.classList.contains("pane-zoom-out")
+    ).toBe(true);
+
+    // Open "账号密码设置" -> login modal has close button and VPN 服务端 label
+    root.querySelector<HTMLButtonElement>("#btn-open-login-panel")?.click();
+    const loginModal = root.querySelector("#login-modal");
+    expect(loginModal).not.toBeNull();
+    expect(loginModal?.querySelector("#btn-close-overlay")).not.toBeNull();
+    expect(loginModal?.textContent).not.toContain("VPN 服务端（固定）");
+    loginModal?.querySelector<HTMLButtonElement>("#btn-close-overlay")?.click();
+    expect(root.querySelector("#login-modal")).toBeNull();
   });
 });
