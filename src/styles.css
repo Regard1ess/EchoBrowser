@@ -224,7 +224,7 @@ button {
 }
 
 .macos-traffic-spacer {
-  width: 78px;
+  width: 82px;
   height: 100%;
   flex-shrink: 0;
   transition: width 180ms var(--ease-chrome);
@@ -825,6 +825,107 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* ==================== Download Progress & Context Menus ==================== */
+.download-item-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--chrome-border);
+  font-size: 12.5px;
+  cursor: context-menu;
+  transition: background-color 120ms ease;
+}
+
+.download-item-row:last-child {
+  border-bottom: none;
+}
+
+.download-item-row:hover {
+  background: var(--chrome-hover);
+}
+
+.download-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.download-source-url {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+}
+
+.download-progress-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--chrome-border);
+  overflow: hidden;
+}
+
+.download-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 220ms var(--ease-chrome);
+}
+
+.download-progress-fill.indeterminate {
+  width: 40%;
+  animation: downloadIndeterminate 1.2s ease-in-out infinite;
+}
+
+@keyframes downloadIndeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(350%);
+  }
+}
+
+.context-menu-popover {
+  position: fixed;
+  z-index: 120;
+  min-width: 144px;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--chrome-elevated);
+  border: 1px solid var(--chrome-border);
+  box-shadow: var(--modal-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: menuDropIn 120ms var(--ease-chrome);
+}
+
+.context-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  text-align: left;
+  transition: background-color 110ms ease;
+}
+
+.context-menu-item:hover {
+  background: var(--chrome-hover);
+}
+
+.context-menu-item.danger {
+  color: var(--status-red);
 }
 
 .ntp-wordmark {

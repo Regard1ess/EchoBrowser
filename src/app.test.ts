@@ -391,4 +391,83 @@ describe("EchoBrowser Borderless Chrome UI, History, Terminal Hub, IME & Log Scr
     loginModal?.querySelector<HTMLButtonElement>("#btn-close-overlay")?.click();
     expect(root.querySelector("#login-modal")).toBeNull();
   });
+
+  it("supports right-clicking bookmarks to edit title/URL or delete, and right-clicking downloads to copy source URL with progress", async () => {
+    document.body.innerHTML = `<div id="app"></div>`;
+    const root = document.getElementById("app")!;
+    const controller = new EchoBrowserController(root);
+    await controller.mount();
+    root.querySelector<HTMLButtonElement>("#btn-login-skip")?.click();
+
+    // Right-click first bookmark -> Edit title & URL
+    const firstChip = root.querySelector<HTMLElement>(
+      ".bookmark-chip[data-open-url]"
+    )!;
+    expect(firstChip).not.toBeNull();
+    firstChip.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 80 })
+    );
+    expect(root.querySelector("#bookmark-context-menu")).not.toBeNull();
+
+    root.querySelector<HTMLButtonElement>("#ctx-bookmark-edit")?.click();
+    const editModal = root.querySelector("#edit-bookmark-modal");
+    expect(editModal).not.toBeNull();
+
+    const titleInput = root.querySelector<HTMLInputElement>("#edit-bookmark-title")!;
+    const urlInput = root.querySelector<HTMLInputElement>("#edit-bookmark-url")!;
+    titleInput.value = "自定义教务";
+    urlInput.value = "https://jwxt.sit.edu.cn/custom";
+    root
+      .querySelector<HTMLFormElement>("#edit-bookmark-form")
+      ?.dispatchEvent(new Event("submit", { cancelable: true }));
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(
+      root.querySelector('.bookmark-chip[data-open-url="https://jwxt.sit.edu.cn/custom"]')?.textContent
+    ).toContain("自定义教务");
+
+    // Right-click the edited bookmark -> Delete
+    root
+      .querySelector<HTMLElement>(
+        '.bookmark-chip[data-open-url="https://jwxt.sit.edu.cn/custom"]'
+      )
+      ?.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 50, clientY: 80 })
+      );
+    root.querySelector<HTMLButtonElement>("#ctx-bookmark-delete")?.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(
+      root.querySelector('.bookmark-chip[data-open-url="https://jwxt.sit.edu.cn/custom"]')
+    ).toBeNull();
+
+    // Downloads modal shows progress bar & source URL (not save_path) and copies URL on right-click
+    (controller as unknown as { downloads: unknown[] }).downloads = [
+      {
+        id: "dl-1",
+        url: "https://jwxt.sit.edu.cn/files/schedule.pdf",
+        file_name: "schedule.pdf",
+        save_path: "/Users/test/Downloads/schedule.pdf",
+        status: "downloading",
+        started_at_ms: Date.now(),
+        downloaded_bytes: 524288,
+        progress: null,
+      },
+    ];
+    root.querySelector<HTMLButtonElement>("#btn-downloads")?.click();
+    const dlModal = root.querySelector("#downloads-modal")!;
+    expect(dlModal).not.toBeNull();
+    expect(dlModal.textContent).toContain("https://jwxt.sit.edu.cn/files/schedule.pdf");
+    expect(dlModal.textContent).not.toContain("/Users/test/Downloads/schedule.pdf");
+    expect(dlModal.textContent).toContain("下载中");
+    expect(dlModal.querySelector(".download-progress-track")).not.toBeNull();
+
+    const dlRow = dlModal.querySelector<HTMLElement>(".download-item-row")!;
+    dlRow.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 100, clientY: 160 })
+    );
+    expect(root.querySelector("#download-context-menu")).not.toBeNull();
+    root.querySelector<HTMLButtonElement>("#ctx-download-copy-url")?.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(root.querySelector("#download-copy-notice")?.textContent).toContain("已复制下载来源地址");
+  });
 });

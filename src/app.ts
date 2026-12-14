@@ -75,7 +75,23 @@ type ActiveOverlay =
   | "terminal"
   | "more"
   | "downloads"
-  | "mobile_tabs";
+  | "mobile_tabs"
+  | "edit_bookmark";
+
+type ContextMenuState =
+  | {
+      kind: "bookmark";
+      x: number;
+      y: number;
+      title: string;
+      url: string;
+    }
+  | {
+      kind: "download";
+      x: number;
+      y: number;
+      url: string;
+    };
 
 export class EchoBrowserController {
   private root: HTMLElement;
@@ -114,6 +130,14 @@ export class EchoBrowserController {
   private logsScrollInitialized = false;
 
   private historyKeyword = "";
+  private contextMenu: ContextMenuState | null = null;
+  private downloadCopyNotice = "";
+  private editBookmarkForm = {
+    originalUrl: "",
+    title: "",
+    url: "",
+    error: "",
+  };
 
   private activeOverlay: ActiveOverlay = null;
   private loginDismissedOnce = false;
@@ -296,7 +320,9 @@ export class EchoBrowserController {
   private openOverlay(next: ActiveOverlay): void {
     if (this.activeOverlay !== next) {
       this.lastAnimatedOverlay = null;
+      this.downloadCopyNotice = "";
     }
+    this.contextMenu = null;
     this.activeOverlay = next;
   }
 
@@ -1127,6 +1153,8 @@ export class EchoBrowserController {
                 (bm) => `
                 <button class="bookmark-chip" data-open-url="${escapeHtml(
                   bm.url
+                )}" data-bookmark-title="${escapeHtml(
+                  bm.title
                 )}" title="${escapeHtml(bm.url)}">
                   ${bm.campus_intranet ? icons.campus : icons.globe}
                   <span>${escapeHtml(bm.title)}</span>
@@ -1199,6 +1227,7 @@ export class EchoBrowserController {
         </footer>
 
         ${this.renderActiveModal()}
+        ${this.renderContextMenu()}
       </div>
     `;
 
@@ -1742,36 +1771,115 @@ export class EchoBrowserController {
                 icons.close
               }</button>
             </div>
-            <p class="modal-desc">通过 EchoBrowser 下载的校内课件与文件：</p>
+            <p class="modal-desc">通过 EchoBrowser 下载的校内课件与文件（右键条目可复制下载来源地址）：</p>
+            ${
+              this.downloadCopyNotice
+                ? `<div class="notice-banner" id="download-copy-notice">${escapeHtml(
+                    this.downloadCopyNotice
+                  )}</div>`
+                : ""
+            }
             <div class="drawer-list">
               ${
                 this.downloads.length === 0
                   ? `<div class="drawer-row"><span style="color:var(--text-muted)">暂无下载记录</span></div>`
                   : this.downloads
                       .map((d) => {
+                        const bytesText =
+                          d.downloaded_bytes && d.downloaded_bytes > 0
+                            ? ` · ${formatBytes(d.downloaded_bytes)}`
+                            : "";
+                        const pctText =
+                          d.progress != null ? ` (${d.progress}%)` : "";
                         const statusHtml =
                           d.status === "completed"
-                            ? `<span style="display:inline-flex;align-items:center;gap:4px;color:var(--status-green)">${icons.checkCircle}<span>已完成</span></span>`
+                            ? `<span style="display:inline-flex;align-items:center;gap:4px;color:var(--status-green);flex-shrink:0">${icons.checkCircle}<span>已完成${bytesText}</span></span>`
                             : d.status === "failed"
-                            ? `<span style="display:inline-flex;align-items:center;gap:4px;color:var(--status-red)">${icons.alertTriangle}<span>失败</span></span>`
-                            : `<span style="display:inline-flex;align-items:center;gap:4px;color:var(--status-amber)">${icons.clock}<span>下载中</span></span>`;
+                            ? `<span style="display:inline-flex;align-items:center;gap:4px;color:var(--status-red);flex-shrink:0">${icons.alertTriangle}<span>失败</span></span>`
+                            : `<span style="display:inline-flex;align-items:center;gap:4px;color:var(--status-amber);flex-shrink:0">${icons.clock}<span>下载中${pctText}${bytesText}</span></span>`;
+                        const progressBarHtml =
+                          d.status === "downloading"
+                            ? `<div class="download-progress-track"><div class="download-progress-fill ${
+                                d.progress == null ? "indeterminate" : ""
+                              }" ${
+                                d.progress != null
+                                  ? `style="width:${Math.min(
+                                      100,
+                                      Math.max(0, d.progress)
+                                    )}%"`
+                                  : ""
+                              }></div></div>`
+                            : "";
                         return `
-                        <div class="drawer-row">
-                          <div style="overflow:hidden">
-                            <div style="font-weight:500">${escapeHtml(
-                              d.file_name
-                            )}</div>
-                            <div style="font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis">${escapeHtml(
-                              d.save_path
-                            )}</div>
+                        <div class="download-item-row" data-download-url="${escapeHtml(
+                          d.url
+                        )}" title="右键复制下载来源地址">
+                          <div class="download-item-top">
+                            <div style="overflow:hidden;min-width:0;flex:1">
+                              <div style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(
+                                d.file_name
+                              )}</div>
+                              <div class="download-source-url">${escapeHtml(
+                                d.url
+                              )}</div>
+                            </div>
+                            ${statusHtml}
                           </div>
-                          ${statusHtml}
+                          ${progressBarHtml}
                         </div>
                       `;
                       })
                       .join("")
               }
             </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (this.activeOverlay === "edit_bookmark") {
+      return `
+        <div class="modal-backdrop ${backdropAnimClass}" id="edit-bookmark-modal" data-close-backdrop="true">
+          <div class="modal-card">
+            <div class="modal-header-row">
+              <h2 class="modal-title">编辑书签</h2>
+              <button type="button" id="btn-close-overlay" class="nav-icon-btn" title="关闭">${
+                icons.close
+              }</button>
+            </div>
+            ${
+              this.editBookmarkForm.error
+                ? `<div class="error-alert">${icons.alertTriangle}<span>${escapeHtml(
+                    this.editBookmarkForm.error
+                  )}</span></div>`
+                : ""
+            }
+            <form id="edit-bookmark-form">
+              <div class="field-group">
+                <label class="field-label" for="edit-bookmark-title">标题</label>
+                <input
+                  id="edit-bookmark-title"
+                  class="field-input"
+                  type="text"
+                  value="${escapeHtml(this.editBookmarkForm.title)}"
+                  required
+                />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="edit-bookmark-url">网址</label>
+                <input
+                  id="edit-bookmark-url"
+                  class="field-input"
+                  type="text"
+                  value="${escapeHtml(this.editBookmarkForm.url)}"
+                  required
+                />
+              </div>
+              <div class="modal-footer-end">
+                <button type="button" id="btn-cancel-edit-bookmark" class="secondary-btn">取消</button>
+                <button type="submit" id="btn-save-edit-bookmark" class="primary-btn">保存</button>
+              </div>
+            </form>
           </div>
         </div>
       `;
@@ -1822,6 +1930,31 @@ export class EchoBrowserController {
     }
 
     return "";
+  }
+
+  private renderContextMenu(): string {
+    if (!this.contextMenu) return "";
+    const left = Math.max(8, Math.min(this.contextMenu.x, window.innerWidth - 170));
+    const top = Math.max(8, Math.min(this.contextMenu.y, window.innerHeight - 100));
+    if (this.contextMenu.kind === "bookmark") {
+      return `
+        <div id="bookmark-context-menu" class="context-menu-popover" style="left:${left}px;top:${top}px">
+          <button type="button" class="context-menu-item" id="ctx-bookmark-edit">
+            <span>编辑书签</span>
+          </button>
+          <button type="button" class="context-menu-item danger" id="ctx-bookmark-delete">
+            <span>删除书签</span>
+          </button>
+        </div>
+      `;
+    }
+    return `
+      <div id="download-context-menu" class="context-menu-popover" style="left:${left}px;top:${top}px">
+        <button type="button" class="context-menu-item" id="ctx-download-copy-url">
+          <span>复制下载来源地址</span>
+        </button>
+      </div>
+    `;
   }
 
   private bindHistoryListEvents(container: ParentNode): void {
@@ -2060,6 +2193,148 @@ export class EchoBrowserController {
         });
       });
     });
+
+    // Bookmarks bar right-click context menu (Edit / Delete)
+    this.root
+      .querySelectorAll<HTMLElement>(".bookmark-chip[data-open-url]")
+      .forEach((chip) => {
+        chip.addEventListener("contextmenu", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const url = chip.dataset.openUrl ?? "";
+          const title = chip.dataset.bookmarkTitle ?? "";
+          if (!url) return;
+          this.contextMenu = {
+            kind: "bookmark",
+            x: ev.clientX,
+            y: ev.clientY,
+            title,
+            url,
+          };
+          this.render();
+        });
+      });
+
+    // Downloads list right-click context menu (Copy source URL)
+    this.root
+      .querySelectorAll<HTMLElement>(".download-item-row[data-download-url]")
+      .forEach((row) => {
+        row.addEventListener("contextmenu", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const url = row.dataset.downloadUrl ?? "";
+          if (!url) return;
+          this.contextMenu = {
+            kind: "download",
+            x: ev.clientX,
+            y: ev.clientY,
+            url,
+          };
+          this.render();
+        });
+      });
+
+    // Context menu actions
+    this.root
+      .querySelector<HTMLButtonElement>("#ctx-bookmark-edit")
+      ?.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (this.contextMenu?.kind !== "bookmark") return;
+        this.editBookmarkForm = {
+          originalUrl: this.contextMenu.url,
+          title: this.contextMenu.title,
+          url: this.contextMenu.url,
+          error: "",
+        };
+        this.contextMenu = null;
+        this.openOverlay("edit_bookmark");
+        this.render();
+        this.root.querySelector<HTMLInputElement>("#edit-bookmark-title")?.focus();
+      });
+
+    this.root
+      .querySelector<HTMLButtonElement>("#ctx-bookmark-delete")
+      ?.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (this.contextMenu?.kind !== "bookmark") return;
+        const targetUrl = this.contextMenu.url;
+        this.contextMenu = null;
+        void echoApi.removeBookmark(targetUrl).then((next) => {
+          this.bookmarks = next;
+          this.render();
+        });
+      });
+
+    this.root
+      .querySelector<HTMLButtonElement>("#ctx-download-copy-url")
+      ?.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (this.contextMenu?.kind !== "download") return;
+        const targetUrl = this.contextMenu.url;
+        this.contextMenu = null;
+        void (async () => {
+          try {
+            await navigator.clipboard.writeText(targetUrl);
+          } catch {
+            // fallback for non-clipboard test environments
+          }
+          this.downloadCopyNotice = "已复制下载来源地址";
+          this.render();
+        })();
+      });
+
+    // Edit bookmark modal form
+    this.root
+      .querySelector<HTMLButtonElement>("#btn-cancel-edit-bookmark")
+      ?.addEventListener("click", () => {
+        this.openOverlay(null);
+        this.render();
+      });
+
+    this.root
+      .querySelector<HTMLFormElement>("#edit-bookmark-form")
+      ?.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        const titleInput = this.root.querySelector<HTMLInputElement>(
+          "#edit-bookmark-title"
+        );
+        const urlInput = this.root.querySelector<HTMLInputElement>(
+          "#edit-bookmark-url"
+        );
+        const newTitle = titleInput?.value.trim() ?? "";
+        const rawUrl = normalizeOmniboxCjkPeriod(urlInput?.value.trim() ?? "");
+        if (!newTitle || !rawUrl) {
+          this.editBookmarkForm.error = "标题和网址不能为空";
+          this.render();
+          return;
+        }
+        const newUrl =
+          rawUrl.startsWith("http://") ||
+          rawUrl.startsWith("https://") ||
+          rawUrl.startsWith("echo://")
+            ? rawUrl
+            : `https://${rawUrl}`;
+        const origUrl = this.editBookmarkForm.originalUrl;
+        void (async () => {
+          if (origUrl && origUrl !== newUrl) {
+            await echoApi.removeBookmark(origUrl);
+          }
+          const next = await echoApi.upsertBookmark(newTitle, newUrl);
+          this.bookmarks = next;
+          this.openOverlay(null);
+          this.render();
+        })();
+      });
+
+    if (this.contextMenu) {
+      const dismissCtx = () => {
+        if (this.contextMenu) {
+          this.contextMenu = null;
+          this.render();
+        }
+      };
+      this.root.addEventListener("click", dismissCtx, { once: true });
+    }
 
     // Star / Bookmark toggle
     bindNav("#btn-bookmark-toggle", () => {

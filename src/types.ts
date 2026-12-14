@@ -106,6 +106,8 @@ export interface DownloadRecord {
   save_path: string;
   status: "downloading" | "completed" | "failed";
   started_at_ms: number;
+  downloaded_bytes?: number;
+  progress?: number | null;
 }
 
 export interface LogEntry {

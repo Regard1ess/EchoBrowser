@@ -15,6 +15,7 @@ use tauri::{AppHandle, Emitter, Runtime};
 use tauri::{
     LogicalPosition, LogicalSize, Position, Rect, Size, WebviewUrl,
     webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, WebviewBuilder},
+    window::{ProgressBarState, ProgressBarStatus},
 };
 #[cfg(mobile)]
 use tauri_plugin_echo_proxy::{
@@ -42,6 +43,10 @@ pub struct DownloadRecord {
     pub save_path: String,
     pub status: String,
     pub started_at_ms: u64,
+    #[serde(default)]
+    pub downloaded_bytes: u64,
+    #[serde(default)]
+    pub progress: Option<u8>,
 }
 
 struct TabsInner {
@@ -638,20 +643,22 @@ impl BrowserTabsController {
                     });
                     return false;
                 }
-                ctrl_nav.update_tab_metadata(&app_nav, &id_nav, None, Some(s), None);
                 true
             })
             .on_document_title_changed(move |_wv, title| {
                 ctrl_title.update_tab_metadata(&app_title, &id_title, Some(title), None, None);
             })
-            .on_page_load(move |_wv, payload| {
+            .on_page_load(move |wv, payload| {
                 let loading = matches!(payload.event(), PageLoadEvent::Started);
-                let url_s = payload.url().as_str().to_string();
+                let top_url = wv
+                    .url()
+                    .map(|u| u.to_string())
+                    .unwrap_or_else(|_| payload.url().as_str().to_string());
                 ctrl_load.update_tab_metadata(
                     &app_load,
                     &id_load,
                     None,
-                    Some(url_s),
+                    Some(top_url),
                     Some(loading),
                 );
             })
@@ -799,31 +806,93 @@ impl BrowserTabsController {
     }
 
     #[cfg(desktop)]
+    fn sync_dock_download_progress<R: Runtime>(&self, app: &AppHandle<R>, list: &[DownloadRecord]) {
+        let has_active = list.iter().any(|d| d.status == "downloading");
+        if let Some(window) = app.get_window("main") {
+            let state = if has_active {
+                ProgressBarState {
+                    status: Some(ProgressBarStatus::Indeterminate),
+                    progress: None,
+                }
+            } else {
+                ProgressBarState {
+                    status: Some(ProgressBarStatus::None),
+                    progress: None,
+                }
+            };
+            let _ = window.set_progress_bar(state);
+        }
+    }
+
+    #[cfg(desktop)]
     fn record_download_started<R: Runtime>(
-        &self,
+        self: &Arc<Self>,
         app: &AppHandle<R>,
         url: &str,
         file_name: &str,
         dest: &std::path::Path,
     ) {
         info!("开始下载文件: {} -> {}", file_name, dest.display());
+        let id = format!("dl-{}", DOWNLOAD_SEQ.fetch_add(1, Ordering::Relaxed));
         let list = {
             let mut guard = self.inner.lock().unwrap();
-            let id = format!("dl-{}", DOWNLOAD_SEQ.fetch_add(1, Ordering::Relaxed));
             guard.downloads.insert(
                 0,
                 DownloadRecord {
-                    id,
+                    id: id.clone(),
                     url: url.to_string(),
                     file_name: file_name.to_string(),
                     save_path: dest.display().to_string(),
                     status: "downloading".to_string(),
                     started_at_ms: now_ms(),
+                    downloaded_bytes: 0,
+                    progress: None,
                 },
             );
             guard.downloads.clone()
         };
+        self.sync_dock_download_progress(app, &list);
         let _ = app.emit("echo://downloads-updated", &list);
+
+        let ctrl = Arc::clone(self);
+        let app_handle = app.clone();
+        let watch_path = dest.to_path_buf();
+        let watch_download_pkg = PathBuf::from(format!("{}.download", dest.display()));
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                let file_len = std::fs::metadata(&watch_path)
+                    .or_else(|_| std::fs::metadata(&watch_download_pkg))
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                let mut should_stop = false;
+                let mut changed = false;
+                let snap = {
+                    let mut guard = ctrl.inner.lock().unwrap();
+                    if let Some(rec) = guard.downloads.iter_mut().find(|d| d.id == id) {
+                        if rec.status != "downloading" {
+                            should_stop = true;
+                        } else if file_len > rec.downloaded_bytes {
+                            rec.downloaded_bytes = file_len;
+                            changed = true;
+                        }
+                    } else {
+                        should_stop = true;
+                    }
+                    if changed {
+                        Some(guard.downloads.clone())
+                    } else {
+                        None
+                    }
+                };
+                if let Some(list) = snap {
+                    let _ = app_handle.emit("echo://downloads-updated", &list);
+                }
+                if should_stop {
+                    break;
+                }
+            }
+        });
     }
 
     #[cfg(desktop)]
@@ -851,12 +920,19 @@ impl BrowserTabsController {
                 } else {
                     "failed".to_string()
                 };
+                if success {
+                    rec.progress = Some(100);
+                }
                 if let Some(p) = final_path {
                     rec.save_path = p.display().to_string();
+                    if let Ok(meta) = std::fs::metadata(p) {
+                        rec.downloaded_bytes = meta.len();
+                    }
                 }
             }
             guard.downloads.clone()
         };
+        self.sync_dock_download_progress(app, &list);
         let _ = app.emit("echo://downloads-updated", &list);
     }
 }
