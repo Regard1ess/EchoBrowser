@@ -145,7 +145,7 @@ export class EchoBrowserController {
     username: "",
     password: "",
     rememberPassword: true,
-    autoConnect: false,
+    autoConnect: true,
     submitting: false,
     error: "",
   };
@@ -1391,18 +1391,10 @@ export class EchoBrowserController {
         <div class="modal-backdrop ${backdropAnimClass}" id="login-modal" data-close-backdrop="true">
           <div class="modal-card">
             <div class="modal-header-row">
-              <h2 class="modal-title">连接上海应技大校园内网</h2>
+              <h2 class="modal-title">校园网连接配置</h2>
               <button type="button" id="btn-close-overlay" class="nav-icon-btn" title="关闭">${
                 icons.close
               }</button>
-            </div>
-            <p class="modal-desc">
-              输入学号/工号与密码登录校园网 VPN。断线后自动在后台重连，关闭浏览器即自动退出。
-            </p>
-
-            <div class="fixed-server-box">
-              <span>VPN 服务端</span>
-              <span class="fixed-server-url">${icons.lock}<span>https://vpn1.sit.edu.cn</span></span>
             </div>
 
             ${
@@ -1469,19 +1461,13 @@ export class EchoBrowserController {
                 </label>
               </div>
 
-              <div class="modal-footer-split">
-                <button type="button" id="btn-open-logs-from-modal" class="text-link-btn">
-                  ${icons.terminal}
-                  <span>终端与日志</span>
-                </button>
-                <div style="display:flex;gap:8px">
-                  <button type="button" id="btn-login-skip" class="secondary-btn">暂不连接</button>
-                  <button type="submit" id="btn-login-submit" class="primary-btn" ${
-                    this.loginForm.submitting ? "disabled" : ""
-                  }>${
+              <div class="modal-actions">
+                <button type="button" id="btn-login-skip" class="secondary-btn">暂不连接</button>
+                <button type="submit" id="btn-login-submit" class="primary-btn" ${
+                  this.loginForm.submitting ? "disabled" : ""
+                }>${
         this.loginForm.submitting ? "正在连接…" : "登录并连接"
       }</button>
-                </div>
               </div>
             </form>
           </div>
@@ -1569,42 +1555,19 @@ export class EchoBrowserController {
               this.terminalPane === "connection"
                 ? `
               <div class="terminal-pane-body ${paneAnimClass}" id="terminal-pane-connection">
-                <div class="fixed-server-box">
-                  <span>VPN 服务端</span>
-                  <span class="fixed-server-url">${icons.lock}<span>https://vpn1.sit.edu.cn</span></span>
-                </div>
-
                 <div class="drawer-list">
                   <div class="drawer-row">
-                    <span>当前隧道状态</span>
+                    <span>当前连接状态</span>
                     <strong id="terminal-tunnel-status">${escapeHtml(
                       this.getVpnPillSummary()
                     )}</strong>
                   </div>
 
-                  ${
-                    vpn.phase === "connected"
-                      ? `
-                    <div class="drawer-row">
-                      <span>已下发内网路由</span>
-                      <span>域名 ${vpn.domain_rules_count} 条 / IP 段 ${vpn.ip_rules_count} 条（重连 ${vpn.reconnect_count} 次）</span>
-                    </div>
-                  `
-                      : ""
-                  }
-
                   <div class="drawer-row">
-                    <span>实时会话流量</span>
+                    <span>流量统计</span>
                     <span id="terminal-traffic-summary">${escapeHtml(
                       this.formatTrafficSummaryText()
                     )}</span>
-                  </div>
-
-                  <div class="drawer-row">
-                    <span>本地回环代理端口</span>
-                    <span>HTTP :${this.status.http_proxy_port} / SOCKS5 :${
-                    this.status.socks5_proxy_port
-                  }</span>
                   </div>
                 </div>
 
@@ -2370,7 +2333,6 @@ export class EchoBrowserController {
     };
 
     bindNav("#btn-terminal", () => openTerminalOverlay());
-    bindNav("#btn-open-logs-from-modal", () => openTerminalOverlay("logs"));
 
     // Terminal Hub inner pane switching (Connection <-> Diagnostic Logs)
     this.root

@@ -1174,14 +1174,15 @@ button {
 
 .modal-card {
   width: 100%;
-  max-width: 450px;
+  max-width: 420px;
   max-height: calc(100vh - 36px);
   overflow-y: auto;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--chrome-elevated);
   border: 1px solid var(--chrome-border);
-  padding: 20px 22px;
+  padding: 20px 22px 22px;
   box-shadow: var(--modal-shadow);
+  backdrop-filter: blur(16px);
 }
 
 .modal-backdrop.animate-in .modal-card {
@@ -1225,12 +1226,13 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 6px;
+  margin-bottom: 14px;
 }
 
 .modal-title {
-  font-size: 16px;
+  font-size: 15.5px;
   font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--text-primary);
 }
 
@@ -1339,7 +1341,7 @@ button {
 }
 
 .field-group {
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 
 .field-label {
@@ -1347,25 +1349,25 @@ button {
   font-size: 12px;
   font-weight: 500;
   color: var(--text-secondary);
-  margin-bottom: 5px;
+  margin-bottom: 6px;
 }
 
 .field-input {
   width: 100%;
-  height: 36px;
-  padding: 0 11px;
-  border-radius: 7px;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 8px;
   border: 1px solid var(--chrome-border);
   background: var(--chrome-page);
   color: var(--text-primary);
   font-size: 13.5px;
   outline: none;
-  transition: border-color 130ms ease, box-shadow 130ms ease;
+  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
 }
 
 .field-input:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 .checkbox-row {
@@ -1442,9 +1444,9 @@ button {
   display: flex;
   flex-direction: column;
   border: 1px solid var(--chrome-border);
-  border-radius: 8px;
+  border-radius: 10px;
   overflow: hidden;
-  margin-bottom: 14px;
+  margin-bottom: 16px;
 }
 
 .drawer-row {
@@ -1452,10 +1454,10 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 14px;
+  padding: 12px 14px;
   background: var(--chrome-surface);
   border-bottom: 1px solid var(--chrome-border);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .drawer-row:last-child {

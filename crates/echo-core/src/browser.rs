@@ -47,25 +47,25 @@ pub fn default_sit_bookmarks() -> Vec<BookmarkItem> {
     vec![
         BookmarkItem {
             id: "sit-oa".to_string(),
-            title: "上应大 OA 系统".to_string(),
+            title: "OA 系统".to_string(),
             url: "https://portal.sit.edu.cn".to_string(),
             campus_intranet: true,
         },
         BookmarkItem {
             id: "sit-jwxt".to_string(),
-            title: "上应大教务系统".to_string(),
+            title: "教务系统".to_string(),
             url: "https://jwxt.sit.edu.cn".to_string(),
             campus_intranet: true,
         },
         BookmarkItem {
             id: "sit-xg".to_string(),
-            title: "上应大学工系统".to_string(),
+            title: "学工系统".to_string(),
             url: "https://xg.sit.edu.cn".to_string(),
             campus_intranet: true,
         },
         BookmarkItem {
             id: "sit-lib".to_string(),
-            title: "上应图书馆".to_string(),
+            title: "图书馆".to_string(),
             url: "https://lib.sit.edu.cn".to_string(),
             campus_intranet: true,
         },
@@ -73,18 +73,34 @@ pub fn default_sit_bookmarks() -> Vec<BookmarkItem> {
 }
 
 fn is_legacy_untouched_default_bookmarks(items: &[BookmarkItem]) -> bool {
-    const LEGACY_IDS: [&str; 5] = ["sit-portal", "sit-jwxt", "sit-xg", "sit-lib", "sit-home"];
-    const LEGACY_TITLES: [&str; 5] = [
+    const LEGACY_IDS_5: [&str; 5] = ["sit-portal", "sit-jwxt", "sit-xg", "sit-lib", "sit-home"];
+    const LEGACY_TITLES_5: [&str; 5] = [
         "应技大信息门户",
         "本科教务系统",
         "学生工作系统",
         "图书馆数字资源",
         "上海应技大官网",
     ];
-    items.len() == 5
+    if items.len() == 5
         && items
             .iter()
-            .zip(LEGACY_IDS.iter().zip(LEGACY_TITLES.iter()))
+            .zip(LEGACY_IDS_5.iter().zip(LEGACY_TITLES_5.iter()))
+            .all(|(item, (id, title))| item.id == *id && item.title == *title)
+    {
+        return true;
+    }
+
+    const LEGACY_IDS_4: [&str; 4] = ["sit-oa", "sit-jwxt", "sit-xg", "sit-lib"];
+    const LEGACY_TITLES_4: [&str; 4] = [
+        "上应大 OA 系统",
+        "上应大教务系统",
+        "上应大学工系统",
+        "上应图书馆",
+    ];
+    items.len() == 4
+        && items
+            .iter()
+            .zip(LEGACY_IDS_4.iter().zip(LEGACY_TITLES_4.iter()))
             .all(|(item, (id, title))| item.id == *id && item.title == *title)
 }
 
@@ -491,13 +507,13 @@ mod tests {
         let defaults = default_sit_bookmarks();
         assert_eq!(defaults.len(), 4);
         assert_eq!(defaults[0].url, "https://portal.sit.edu.cn");
-        assert_eq!(defaults[0].title, "上应大 OA 系统");
+        assert_eq!(defaults[0].title, "OA 系统");
         assert_eq!(defaults[1].url, "https://jwxt.sit.edu.cn");
-        assert_eq!(defaults[1].title, "上应大教务系统");
+        assert_eq!(defaults[1].title, "教务系统");
         assert_eq!(defaults[2].url, "https://xg.sit.edu.cn");
-        assert_eq!(defaults[2].title, "上应大学工系统");
+        assert_eq!(defaults[2].title, "学工系统");
         assert_eq!(defaults[3].url, "https://lib.sit.edu.cn");
-        assert_eq!(defaults[3].title, "上应图书馆");
+        assert_eq!(defaults[3].title, "图书馆");
 
         let dir = temp_browser_dir("legacy-bookmarks");
         fs::create_dir_all(&dir).unwrap();

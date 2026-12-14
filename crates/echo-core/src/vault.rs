@@ -81,7 +81,7 @@ impl Default for StoredPreferences {
             server_url: FIXED_VPN_URL.to_string(),
             username: String::new(),
             remember_password: true,
-            auto_connect: false,
+            auto_connect: true,
             routing_mode: RoutingMode::SmartSplit,
             homepage: DEFAULT_HOMEPAGE.to_string(),
             has_saved_password: false,

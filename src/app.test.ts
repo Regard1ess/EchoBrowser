@@ -50,10 +50,10 @@ describe("EchoBrowser Borderless Chrome UI, History, Terminal Hub, IME & Log Scr
       root.querySelectorAll(".ntp-tile .ntp-tile-title")
     ).map((el) => el.textContent?.trim());
     expect(tileTitles).toEqual([
-      "上应大 OA 系统",
-      "上应大教务系统",
-      "上应大学工系统",
-      "上应图书馆",
+      "OA 系统",
+      "教务系统",
+      "学工系统",
+      "图书馆",
     ]);
 
     // macOS borderless chrome: traffic light spacer on left, no Windows caption buttons
@@ -117,7 +117,7 @@ describe("EchoBrowser Borderless Chrome UI, History, Terminal Hub, IME & Log Scr
     expect(moreModal).not.toBeNull();
     expect(moreModal?.textContent).toContain("深浅外观");
     expect(moreModal?.textContent).toContain("历史记录");
-    expect(moreModal?.textContent).toContain("上应大教务系统");
+    expect(moreModal?.textContent).toContain("教务系统");
     expect(moreModal?.textContent).toContain("https://jwxt.sit.edu.cn");
     expect(moreModal?.textContent).not.toContain("代理隔离");
     expect(moreModal?.textContent).not.toContain("流量分流策略");
@@ -141,8 +141,9 @@ describe("EchoBrowser Borderless Chrome UI, History, Terminal Hub, IME & Log Scr
     root.querySelector<HTMLButtonElement>("#btn-terminal")?.click();
     const termModal = root.querySelector("#terminal-modal");
     expect(termModal).not.toBeNull();
-    expect(termModal?.textContent).toContain("https://vpn1.sit.edu.cn");
-    expect(termModal?.textContent).toContain("当前隧道状态");
+    expect(termModal?.textContent).not.toContain("https://vpn1.sit.edu.cn");
+    expect(termModal?.textContent).toContain("当前连接状态");
+    expect(termModal?.textContent).toContain("流量统计");
     expect(termModal?.textContent).toContain("账号密码设置");
     expect(termModal?.textContent).not.toContain("代理隔离");
     expect(termModal?.textContent).not.toContain("流量分流策略");
@@ -348,6 +349,15 @@ describe("EchoBrowser Borderless Chrome UI, History, Terminal Hub, IME & Log Scr
     const controller = new EchoBrowserController(root);
     await controller.mount();
 
+    // Initial login modal: title "校园网连接配置", autoConnect checked by default, no VPN 服务端 / 终端与日志
+    const initialLoginModal = root.querySelector("#login-modal");
+    expect(initialLoginModal?.textContent).toContain("校园网连接配置");
+    expect(initialLoginModal?.textContent).not.toContain("VPN 服务端");
+    expect(initialLoginModal?.textContent).not.toContain("终端与日志");
+    expect(
+      initialLoginModal?.querySelector<HTMLInputElement>("#login-autoconnect")?.checked
+    ).toBe(true);
+
     // Login in mock mode -> becomes connected
     const userInput = root.querySelector<HTMLInputElement>("#login-username")!;
     const pwdInput = root.querySelector<HTMLInputElement>("#login-password")!;
@@ -363,10 +373,13 @@ describe("EchoBrowser Borderless Chrome UI, History, Terminal Hub, IME & Log Scr
     expect(vpnPill?.textContent).toContain("已连接校园 VPN");
     expect(vpnPill?.textContent).not.toContain("10.251.12.34");
 
-    // Open terminal hub -> switch connection -> logs (zoom-in) -> connection (zoom-out)
+    // Open terminal hub -> connection pane shows only status & traffic (no VPN 服务端), switch logs (zoom-in) -> connection (zoom-out)
     root.querySelector<HTMLButtonElement>("#btn-terminal")?.click();
-    expect(root.querySelector("#terminal-modal")?.textContent).toContain("VPN 服务端");
-    expect(root.querySelector("#terminal-modal")?.textContent).not.toContain("VPN 服务端（固定）");
+    const connPane = root.querySelector("#terminal-pane-connection");
+    expect(connPane?.textContent).toContain("当前连接状态");
+    expect(connPane?.textContent).toContain("流量统计");
+    expect(connPane?.textContent).not.toContain("VPN 服务端");
+    expect(connPane?.textContent).not.toContain("本地回环代理端口");
 
     root
       .querySelector<HTMLButtonElement>('[data-terminal-pane="logs"]')
@@ -382,12 +395,13 @@ describe("EchoBrowser Borderless Chrome UI, History, Terminal Hub, IME & Log Scr
       root.querySelector("#terminal-modal .modal-card")?.classList.contains("pane-zoom-out")
     ).toBe(true);
 
-    // Open "账号密码设置" -> login modal has close button and VPN 服务端 label
+    // Open "账号密码设置" -> login modal has close button and no VPN 服务端 label
     root.querySelector<HTMLButtonElement>("#btn-open-login-panel")?.click();
     const loginModal = root.querySelector("#login-modal");
     expect(loginModal).not.toBeNull();
     expect(loginModal?.querySelector("#btn-close-overlay")).not.toBeNull();
-    expect(loginModal?.textContent).not.toContain("VPN 服务端（固定）");
+    expect(loginModal?.textContent).toContain("校园网连接配置");
+    expect(loginModal?.textContent).not.toContain("VPN 服务端");
     loginModal?.querySelector<HTMLButtonElement>("#btn-close-overlay")?.click();
     expect(root.querySelector("#login-modal")).toBeNull();
   });

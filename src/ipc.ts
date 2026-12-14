@@ -57,7 +57,7 @@ function createInitialMockState(): BootstrapPayload {
         saved_username: "",
         has_saved_password: false,
         remember_password: true,
-        auto_connect: false,
+        auto_connect: true,
       },
       traffic: {
         vpn_connections: 0,
@@ -82,25 +82,25 @@ function createInitialMockState(): BootstrapPayload {
     bookmarks: [
       {
         id: "sit-oa",
-        title: "上应大 OA 系统",
+        title: "OA 系统",
         url: "https://portal.sit.edu.cn",
         campus_intranet: true,
       },
       {
         id: "sit-jwxt",
-        title: "上应大教务系统",
+        title: "教务系统",
         url: "https://jwxt.sit.edu.cn",
         campus_intranet: true,
       },
       {
         id: "sit-xg",
-        title: "上应大学工系统",
+        title: "学工系统",
         url: "https://xg.sit.edu.cn",
         campus_intranet: true,
       },
       {
         id: "sit-lib",
-        title: "上应图书馆",
+        title: "图书馆",
         url: "https://lib.sit.edu.cn",
         campus_intranet: true,
       },
