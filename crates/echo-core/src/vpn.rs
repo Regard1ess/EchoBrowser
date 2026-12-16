@@ -200,11 +200,35 @@ impl SessionConnector for SmellyConnectConnector {
 }
 
 pub fn apply_sit_routing(session: Session, _routing_mode: RoutingMode) -> Session {
-    // Follow the school-pushed route table parsed by `smelly-connect` (`session.resources()`)
-    // instead of injecting hardcoded domain/IP overrides that can force public-IP hosts into
-    // the Sangfor L3IP tunnel.
+    // Follow the server-pushed route table (`session.resources()`), while keeping `.sit.edu.cn`
+    // as a campus-DNS hint and `210.35.0.0/16` (SIT's CERNET allocation, covering services like
+    // `jwxt.sit.edu.cn` and `lib3.sit.edu.cn` that resolve to campus public IPs outside RFC1918
+    // even when omitted from the server's `ip_rules`). Any `.sit.edu.cn` host resolving to an
+    // external public IP outside `ip_rules` and `210.35.0.0/16` still routes Direct.
+    let mut domain_rules = session.local_route_overrides().domain_rules().clone();
+    domain_rules.insert(
+        ".sit.edu.cn".to_string(),
+        DomainRule {
+            port_min: 1,
+            port_max: 65535,
+            protocol: RouteProtocol::All,
+        },
+    );
+
+    let mut ip_rules = session.local_route_overrides().ip_rules().to_vec();
+    let sit_cernet_rule = IpRule {
+        ip_min: std::net::IpAddr::V4(std::net::Ipv4Addr::new(210, 35, 0, 0)),
+        ip_max: std::net::IpAddr::V4(std::net::Ipv4Addr::new(210, 35, 255, 255)),
+        port_min: 1,
+        port_max: 65535,
+        protocol: RouteProtocol::All,
+    };
+    if !ip_rules.contains(&sit_cernet_rule) {
+        ip_rules.push(sit_cernet_rule);
+    }
+
     session
-        .with_local_route_overrides(LocalRouteOverrides::default())
+        .with_local_route_overrides(LocalRouteOverrides::new(domain_rules, ip_rules))
         .with_route_policy(RoutePolicy::DirectNonResourceTargets)
         .with_allow_all_routes(false)
 }
@@ -1402,17 +1426,14 @@ mod tests {
             port_max: 65535,
             protocol: RouteProtocol::All,
         });
-        resources.ip_rules.push(IpRule {
-            ip_min: "210.35.64.0".parse().unwrap(),
-            ip_max: "210.35.95.255".parse().unwrap(),
-            port_min: 1,
-            port_max: 65535,
-            protocol: RouteProtocol::All,
-        });
         let dns_map = HashMap::from([
             (
                 "jwxt.sit.edu.cn".to_string(),
                 "210.35.66.210".parse().unwrap(),
+            ),
+            (
+                "lib3.sit.edu.cn".to_string(),
+                "210.35.96.123".parse().unwrap(),
             ),
             (
                 "public-cdn.sit.edu.cn".to_string(),
@@ -1432,21 +1453,19 @@ mod tests {
         );
         let session = apply_sit_routing(session, RoutingMode::SmartSplit);
 
-        assert!(session
-            .local_route_overrides()
-            .domain_rules()
-            .is_empty());
-        assert!(session
-            .local_route_overrides()
-            .ip_rules()
-            .is_empty());
-
         assert_eq!(
             session
                 .plan_tcp_connect(("jwxt.sit.edu.cn", 443_u16))
                 .await
                 .unwrap(),
             smelly_connect::session::RoutePlan::VpnResolved("210.35.66.210:443".parse().unwrap())
+        );
+        assert_eq!(
+            session
+                .plan_tcp_connect(("lib3.sit.edu.cn", 443_u16))
+                .await
+                .unwrap(),
+            smelly_connect::session::RoutePlan::VpnResolved("210.35.96.123:443".parse().unwrap())
         );
         assert_eq!(
             session
