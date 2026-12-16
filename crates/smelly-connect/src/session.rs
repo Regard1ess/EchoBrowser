@@ -478,13 +478,7 @@ impl EasyConnectSession {
                 .resolve_for_vpn(&host)
                 .await
                 .map_err(Error::Resolve)?;
-            self.plan_host_route(
-                &host,
-                ip,
-                port,
-                protocol,
-                domain_matches_server || domain_matches_exact_override,
-            )
+            self.plan_host_route(&host, ip, port, protocol)
         } else {
             let ip = self
                 .inner
@@ -506,7 +500,6 @@ impl EasyConnectSession {
         ip: IpAddr,
         port: u16,
         protocol: RouteProtocol,
-        explicit_vpn_domain: bool,
     ) -> Result<RoutePlan, Error> {
         let addr = SocketAddr::new(ip, port);
         // Never send Clash/Surge Fake-IP (198.18.0.0/15) or bogon packets into Sangfor L3IP tunnel,
@@ -516,12 +509,11 @@ impl EasyConnectSession {
         }
 
         if self.inner.allow_all_routes || self.matches_any_resource(host, ip, port, protocol) {
-            // If a host ONLY matched a broad local wildcard override (e.g. `.sit.edu.cn`), was NOT in
-            // Sangfor's server-pushed `<Rc>` domain_rules/static_dns or an exact campus host override,
-            // and resolved to an external public IP outside both server and local IP rules (such as a
-            // third-party cloud CDN), route it Direct so Sangfor's L3IP ACL never drops the tunnel.
+            // When the server pushed an IP route table (`ip_rules`), Sangfor's L3IP ACL only allows
+            // destinations matching `ip_rules` (plus private campus IPs). If a domain resolved to an
+            // external public IP outside all IP rules (e.g. a cloud/CDN host or fallback public DNS),
+            // route it Direct so the L3IP tunnel never drops it.
             if !self.inner.allow_all_routes
-                && !explicit_vpn_domain
                 && !self.matches_ip_resource(ip, port, protocol)
                 && !self.inner.resources.ip_rules.is_empty()
                 && !matches!(ip, IpAddr::V4(v4) if v4.is_private())

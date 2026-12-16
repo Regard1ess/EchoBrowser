@@ -94,6 +94,7 @@ impl SessionResolver {
             return Ok(IpAddr::V4(ip));
         }
 
+        let mut vpn_dns_failed = false;
         if let Some(vpn_dns) = &self.vpn_dns
             && !vpn_dns.transport.is_closed()
         {
@@ -102,13 +103,19 @@ impl SessionResolver {
                     self.insert_cache(&normalized, ip, ttl_secs);
                     return Ok(IpAddr::V4(ip));
                 }
-                VpnDnsLookup::NotFound | VpnDnsLookup::Failed => {}
+                VpnDnsLookup::NotFound => {}
+                VpnDnsLookup::Failed => {
+                    vpn_dns_failed = true;
+                }
             }
         }
 
-        // Fallback to clean external resolution (rejects Clash/Surge 198.18.0.0/15 Fake-IP and rescues via DoH)
+        // Fallback to clean external resolution (rejects Clash/Surge 198.18.0.0/15 Fake-IP and rescues via DoH).
+        // Do not cache the external IP when campus VPN DNS had a transient failure so the next lookup retries it.
         let (ip, ttl_secs) = resolve_clean_external_ipv4_with_ttl(&normalized).await?;
-        self.insert_cache(&normalized, ip, ttl_secs);
+        if !vpn_dns_failed {
+            self.insert_cache(&normalized, ip, ttl_secs);
+        }
         Ok(IpAddr::V4(ip))
     }
 

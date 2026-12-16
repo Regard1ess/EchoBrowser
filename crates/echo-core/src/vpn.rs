@@ -200,45 +200,11 @@ impl SessionConnector for SmellyConnectConnector {
 }
 
 pub fn apply_sit_routing(session: Session, _routing_mode: RoutingMode) -> Session {
-    let mut domain_rules = session.local_route_overrides().domain_rules().clone();
-    let full_rule = DomainRule {
-        port_min: 1,
-        port_max: 65535,
-        protocol: RouteProtocol::All,
-    };
-    for domain in [
-        ".sit.edu.cn",
-        "sit.edu.cn",
-        "jwxt.sit.edu.cn",
-        "portal.sit.edu.cn",
-        "myportal.sit.edu.cn",
-        "xg.sit.edu.cn",
-        "lib.sit.edu.cn",
-        "lib3.sit.edu.cn",
-        "authserver.sit.edu.cn",
-    ] {
-        domain_rules.insert(domain.to_string(), full_rule.clone());
-    }
-
-    // Include SIT's CERNET public campus IPv4 allocation (210.35.0.0/16, covering 210.35.64.0/19
-    // such as jwxt.sit.edu.cn = 210.35.66.210 and myportal.sit.edu.cn = 210.35.67.5) so off-campus
-    // connections to SIT public-IP intranet services always route through the VPN tunnel, while
-    // `proxy.rs` explicitly connects `vpn1.sit.edu.cn` itself directly.
-    let mut ip_rules = session.local_route_overrides().ip_rules().to_vec();
-    let sit_cernet_rule = IpRule {
-        ip_min: std::net::IpAddr::V4(std::net::Ipv4Addr::new(210, 35, 0, 0)),
-        ip_max: std::net::IpAddr::V4(std::net::Ipv4Addr::new(210, 35, 255, 255)),
-        port_min: 1,
-        port_max: 65535,
-        protocol: RouteProtocol::All,
-    };
-    if !ip_rules.contains(&sit_cernet_rule) {
-        ip_rules.push(sit_cernet_rule);
-    }
-    let overrides = LocalRouteOverrides::new(domain_rules, ip_rules);
-
+    // Follow the school-pushed route table parsed by `smelly-connect` (`session.resources()`)
+    // instead of injecting hardcoded domain/IP overrides that can force public-IP hosts into
+    // the Sangfor L3IP tunnel.
     session
-        .with_local_route_overrides(overrides)
+        .with_local_route_overrides(LocalRouteOverrides::default())
         .with_route_policy(RoutePolicy::DirectNonResourceTargets)
         .with_allow_all_routes(false)
 }
@@ -1419,11 +1385,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn apply_sit_routing_whitelists_lib3_and_jwxt_domains() {
+    async fn apply_sit_routing_follows_server_pushed_route_table() {
         let mut resources = ResourceSet::default();
+        let full_rule = DomainRule {
+            port_min: 1,
+            port_max: 65535,
+            protocol: RouteProtocol::All,
+        };
+        resources
+            .domain_rules
+            .insert(".sit.edu.cn".to_string(), full_rule);
         resources.ip_rules.push(IpRule {
             ip_min: "10.0.0.0".parse().unwrap(),
             ip_max: "10.255.255.255".parse().unwrap(),
+            port_min: 1,
+            port_max: 65535,
+            protocol: RouteProtocol::All,
+        });
+        resources.ip_rules.push(IpRule {
+            ip_min: "210.35.64.0".parse().unwrap(),
+            ip_max: "210.35.95.255".parse().unwrap(),
             port_min: 1,
             port_max: 65535,
             protocol: RouteProtocol::All,
@@ -1434,8 +1415,8 @@ mod tests {
                 "210.35.66.210".parse().unwrap(),
             ),
             (
-                "lib3.sit.edu.cn".to_string(),
-                "210.35.96.123".parse().unwrap(),
+                "public-cdn.sit.edu.cn".to_string(),
+                "47.100.20.30".parse().unwrap(),
             ),
         ]);
         let resolver = SessionResolver::new(dns_map.clone(), None, dns_map);
@@ -1454,25 +1435,25 @@ mod tests {
         assert!(session
             .local_route_overrides()
             .domain_rules()
-            .contains_key("lib3.sit.edu.cn"));
+            .is_empty());
         assert!(session
             .local_route_overrides()
-            .domain_rules()
-            .contains_key("jwxt.sit.edu.cn"));
+            .ip_rules()
+            .is_empty());
 
-        assert_eq!(
-            session
-                .plan_tcp_connect(("lib3.sit.edu.cn", 443_u16))
-                .await
-                .unwrap(),
-            smelly_connect::session::RoutePlan::VpnResolved("210.35.96.123:443".parse().unwrap())
-        );
         assert_eq!(
             session
                 .plan_tcp_connect(("jwxt.sit.edu.cn", 443_u16))
                 .await
                 .unwrap(),
             smelly_connect::session::RoutePlan::VpnResolved("210.35.66.210:443".parse().unwrap())
+        );
+        assert_eq!(
+            session
+                .plan_tcp_connect(("public-cdn.sit.edu.cn", 443_u16))
+                .await
+                .unwrap(),
+            smelly_connect::session::RoutePlan::Direct("47.100.20.30:443".parse().unwrap())
         );
     }
 }

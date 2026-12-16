@@ -60,9 +60,17 @@ pub fn parse_resource_document(body: &str) -> Result<ResourceDocument, roxmltree
             _ => RouteProtocol::All,
         };
         let hosts = rc.attribute("host").unwrap_or_default().split(';');
-        let ports = rc.attribute("port").unwrap_or_default().split(';');
+        let mut ports = rc.attribute("port").unwrap_or_default().split(';');
+        let mut last_port_range = "1~65535";
 
-        for (host, port_range) in hosts.zip(ports) {
+        for host in hosts {
+            let port_range = match ports.next() {
+                Some(p) if !p.trim().is_empty() => {
+                    last_port_range = p;
+                    p
+                }
+                _ => last_port_range,
+            };
             let (port_min, port_max) = parse_port_range(port_range);
             if let Some((ip_min, ip_max)) = parse_ip_rule(host) {
                 resources.ip_rules.push(IpRule {
